@@ -1,0 +1,74 @@
+x-app-build: &app-build
+  build: .
+  image: bid-review-local:dev
+
+services:
+  db:
+    image: mariadb:10.11
+    environment:
+      MARIADB_ROOT_PASSWORD: "${BID_COMPOSE_ROOT_PASSWORD:-local-only-bid-root}"
+      TZ: Asia/Seoul
+    volumes:
+      - bid_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  migrate:
+    <<: *app-build
+    command: ["python", "-m", "scripts.migrate_container"]
+    environment:
+      BID_SQL_HOST: db
+      BID_COMPOSE_ROOT_PASSWORD: "${BID_COMPOSE_ROOT_PASSWORD:-local-only-bid-root}"
+      BID_COMPOSE_APP_PASSWORD: "${BID_COMPOSE_APP_PASSWORD:-local-only-bid-app}"
+      BID_COMPOSE_COLLECTOR_PASSWORD: "${BID_COMPOSE_COLLECTOR_PASSWORD:-local-only-bid-collector}"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    <<: *app-build
+    environment: &app-env
+      BID_DB_HOST: db
+      BID_DB_PORT: "3306"
+      BID_DB_NAME: bid
+      BID_DB_USER: bid_app
+      BID_DB_PASSWORD: "${BID_COMPOSE_APP_PASSWORD:-local-only-bid-app}"
+    ports:
+      - "127.0.0.1:${BID_WEB_PORT:-8010}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health',timeout=3).read()"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  collector:
+    <<: *app-build
+    profiles: ["tools"]
+    command: ["python", "-m", "scripts.import_bid_range", "--help"]
+    environment:
+      <<: *app-env
+      DATA_API_KEY: "${DATA_API_KEY:-}"
+      BID_SQL_HOST: db
+      BID_SQL_USER: bid_collector
+      BID_SQL_PASSWORD: "${BID_COMPOSE_COLLECTOR_PASSWORD:-local-only-bid-collector}"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  test:
+    <<: *app-build
+    profiles: ["test"]
+    command: ["python", "-m", "scripts.compose_smoke"]
+    depends_on:
+      app:
+        condition: service_healthy
+
+volumes:
+  bid_data:

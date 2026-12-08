@@ -1,0 +1,7 @@
+.env
+.env.*
+!.env.example
+myvenv/
+mariaDB/
+__pycache__/
+*.py[cod]
