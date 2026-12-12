@@ -10,12 +10,13 @@ from html import escape
 from pathlib import Path
 from string import Template
 from typing import Literal
+from urllib.parse import quote
 from statistics import median, quantiles
 from zoneinfo import ZoneInfo
 
 import pymysql
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
@@ -24,7 +25,7 @@ from mvp.forecast_data import LEGACY_HISTORY, openings, published_result, raw_fi
 from mvp.forecast_model import live_forecast
 from mvp.forecast_maintenance import RetrainingBusy, retraining_state, run_retraining
 from mvp.market_competition import REGIONS, REGION_ALIASES, regional_competition
-from mvp import checklist, notice_document, stored_evidence
+from mvp import checklist, notice_document, notice_report, stored_evidence
 from starlette.concurrency import run_in_threadpool
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -347,7 +348,7 @@ def estimate(notice, notice_raw=None, *, historical_rows=None, as_of=None):
         low, center, high = quantiles(ratios, n=4, method="inclusive")
         precision = 2 if price_type == "unit" else None
         output.update(lower=round(basis*low, precision), center=round(basis*center, precision),
-                      upper=round(basis*high, precision),
+                      upper=round(basis*high, precision), median_ratio=center * 100,
                       message=f"같은 출처의 유사 규모 공고에서 실제 낙찰금액/{label} 비율의 중앙 50%를 적용했습니다.")
     return output
 
@@ -517,66 +518,18 @@ def review_notice(notice_id: int, company: Company):
     return review(notice_id, company)
 
 
-@app.post("/api/notices/{notice_id}/report", response_class=PlainTextResponse)
+@app.post("/api/notices/{notice_id}/report", response_class=Response,
+          responses={200: {"content": {notice_report.WORD_MIME: {}}}})
 def report(notice_id: int, company: Company):
     result = review(notice_id, company)
-    n, f = result["notice"], result["forecast"]
-    lines = ["공공입찰 검토 보고서", n["title"],
-             f"{SOURCE[n['source']]} | {n['source_notice_no']} {n['source_notice_order']}",
-             "업체  " + (company.name.strip() or "미입력"),
-             "투찰 사업장  " + (company.bid_site_name or "미입력"),
-             "업체 소재지  " + (" ".join(filter(None, (company.region, company.locality))) or "미입력"),
-             "입찰 마감  " + str(n["bid_closes_at"] or "미확인"), "",
-             "참가자격  " + result["overall"]]
-    for check in result["checks"]:
-        lines += [f"- {check['label']} · {check['state']}",
-                  f"  {check['evidence'] or check['note']}"]
-    evidence = result["evidence"]
-    lines += ["", "원문 근거 체크리스트"]
-    if evidence and evidence["items"]:
-        for item in result["document_checklist"]:
-            label = notice_document.LABELS[item["type"]]
-            lines.append(f"- {label} | {item['status']} | {item['structure']['stage']}")
-            if item["structure"].get("timing"):
-                lines.append(f"  제출 시점  {item['structure']['timing']}")
-            if item["structure"]["items"]:
-                lines.append("  요구 항목  " + ", ".join(item["structure"]["items"]))
-            if item["matched"]:
-                lines.append("  입력과 일치  " + ", ".join(item["matched"]))
-            lines.append(f"  {item['explanation']}")
-            lines.append(f"  {item['file']} | {item['location']} | {item['section']}")
-            lines.append(f"  {item['quote']}")
-            if item["url"]:
-                lines.append(f"  {item['url']}")
-    else:
-        lines.append("검토 가능한 문서 근거가 아직 등록되지 않았습니다.")
-    if evidence and (evidence["truncated"] or evidence["skipped"]):
-        lines.append("읽지 못한 첨부 또는 생략된 범위가 있습니다. 원문을 확인하세요.")
-    if n["notice_url"]:
-        lines.append(f"공고 원문  {n['notice_url']}")
-    lines += ["", f"비교 기준 시각  {f['cutoff'] or '미확인'} ({f['cutoff_basis']})",
-              f"투찰가 참고 범위  {f['lower']:,}~{f['upper']:,}원{'/'+f['price_unit'] if f['price_unit'] else ''}" if f["center"] is not None else "투찰가 참고 범위  산출 보류",
-              f"과거 결과 시점 기준  {f['availability_basis']}",
-              f"가격 기준  {f['price_basis_evidence']}",
-              f"가격 표본  {f['price_samples']}건",
-              f"통계 기준 예상 참여업체 수  {f['competitors']}곳"
-              if f["competitors"] is not None else "통계 기준 예상 참여업체 수  산출 보류",
-              f"참여업체 수 표본  {f['competition_samples']}건", f["message"]]
-    market = f["regional_competition"]
-    if "grade" in market:
-        lines.append(f"지역 경쟁강도  {market['grade']} · {market['area']} · "
-                     f"예상 {market['expected_participants']}곳 / 관측 {market['observed_firms']}곳 "
-                     f"({market['participation_pct']}%, 과거 {market['sample_count']}공고)")
-    else:
-        lines.append("지역 경쟁강도  산출 보류 · " + market["reason"])
-    ml = f.get("ml", {})
-    if "participants" in ml:
-        lines.append(f"ML 예상 참여업체 수  {ml['participants']['value']}곳")
-    if "award_amount" in ml:
-        price = ml["award_amount"]
-        unit = f"/{price['unit']}" if price["unit"] else ""
-        lines.append(f"ML 예상 낙찰가  {price['value']:,}원{unit}")
-    return "\n".join(lines) + "\n"
+    notice = result["notice"]
+    number = "-".join(str(x) for x in (notice["source_notice_no"], notice["source_notice_order"]) if x)
+    number = re.sub(r"[^a-zA-Z0-9_-]", "_", number)
+    name = quote(f"입찰검토-{number}.docx")
+    return Response(notice_report.build_report(result, company, datetime.now(SEOUL)),
+                    media_type=notice_report.WORD_MIME,
+                    headers={"Content-Disposition": f"attachment; filename=bid-review-{number}.docx; filename*=UTF-8''{name}",
+                             "Cache-Control": "no-store"})
 
 
 @app.get("/health")

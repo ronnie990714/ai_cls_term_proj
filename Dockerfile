@@ -4,6 +4,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 COPY mvp mvp
+COPY ["templates/나라장터_맞춤공고_양식.docx", "templates/"]
 COPY scripts scripts
 COPY migrations migrations
 COPY tests tests

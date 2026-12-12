@@ -234,7 +234,8 @@ function showReview(review) {
       const blobUrl = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
       link.href = blobUrl;
-      link.download = "입찰검토-" + n.source_notice_no.replace(/[^\w-]/g, "_") + ".txt";
+      const number = [n.source_notice_no, n.source_notice_order].filter(Boolean).join("-");
+      link.download = "입찰검토-" + number.replace(/[^\w-]/g, "_") + ".docx";
       link.click();
       setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
     } catch (error) {
