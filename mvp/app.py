@@ -5,6 +5,7 @@ import re
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from functools import cache
 from html import escape
 from pathlib import Path
 from string import Template
@@ -19,8 +20,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
 from mvp.price_basis import g2b_reference
-from mvp.forecast_data import LEGACY_HISTORY, published_result, raw_fields
+from mvp.forecast_data import LEGACY_HISTORY, openings, published_result, raw_fields
 from mvp.forecast_model import live_forecast
+from mvp.forecast_maintenance import RetrainingBusy, retraining_state, run_retraining
+from mvp.market_competition import REGIONS, REGION_ALIASES, regional_competition
 from mvp import checklist, notice_document, stored_evidence
 from starlette.concurrency import run_in_threadpool
 
@@ -31,9 +34,6 @@ app.mount("/static", StaticFiles(directory=ROOT / "mvp/static"), name="static")
 
 SOURCE = {"g2b": "나라장터", "eat": "학교급식"}
 PRICE = {"g2b": ("estimated_price", "추정가격"), "eat": ("base_price", "기초가격")}
-REGIONS = ("서울특별시", "부산광역시", "대구광역시", "인천광역시", "광주광역시", "대전광역시",
-           "울산광역시", "세종특별자치시", "경기도", "강원특별자치도", "충청북도", "충청남도",
-           "전북특별자치도", "전라남도", "경상북도", "경상남도", "제주특별자치도")
 REGION = "|".join(REGIONS)
 REGION_RULE = re.compile(rf"^(?:본점|사업장)(?:의)?\s*소재지\s*[:：]?\s*({REGION})\s*(?:한정|소재|이어야\s*함)?[.]?$")
 CERTIFICATES = ("HACCP", "집단급식소 식품판매업", "축산물판매업", "식육포장처리업", "중소기업 확인서")
@@ -44,10 +44,6 @@ CERT_RULE = re.compile(
 )
 
 
-REGION_ALIASES = dict(zip(
-    ("서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기",
-     "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주"), REGIONS, strict=True))
-REGION_ALIASES.update({region: region for region in REGIONS})
 EAT_REGION = re.compile(r"^([가-힣]+)/([가-힣]+)$")
 CERTIFICATES += ("축산물HACCP", "수산물HACCP", "가금류HACCP", "김치HACCP", "농산물HACCP")
 
@@ -374,7 +370,15 @@ def review(notice_id, company):
     document_checks = match_document_conditions(notice, raw, company, evidence["items"] if evidence else [])
     overall, issues = qualification_summary(checks, document_checks, evidence, notice["notice_url"])
     forecast = estimate(notice, raw)
-    forecast["ml"] = live_forecast(rows, notice, forecast["cutoff"])
+
+    @cache
+    def history():
+        return list(openings(rows, notice["source"]))
+
+    forecast["ml"] = live_forecast(rows, notice, forecast["cutoff"], history)
+    market = regional_competition(rows, notice, forecast, history)
+    forecast["regional_competition"] = market
+    forecast["competition"] = market.get("grade")
     return dict(notice=notice, overall=overall, checks=checks, forecast=forecast,
                 evidence=evidence, document_checklist=document_checks, issues=issues)
 
@@ -493,6 +497,21 @@ def metadata():
             "haccp_categories": checklist.HACCP_PRODUCTS}
 
 
+@app.get("/api/forecast/retraining/{source}")
+def forecast_retraining_state(source: Literal["g2b", "eat"]):
+    return retraining_state(rows, source)
+
+
+@app.post("/api/forecast/retraining/{source}/{target}")
+def retrain_forecast(source: Literal["g2b", "eat"], target: Literal["participants", "award_amount"]):
+    try:
+        return run_retraining(connect_db, rows, source, target)
+    except RetrainingBusy:
+        raise HTTPException(409, "다른 모델의 재학습 요청을 처리 중입니다.") from None
+    except pymysql.MySQLError:
+        raise HTTPException(503, "모델 저장소에 연결할 수 없습니다.") from None
+
+
 @app.post("/api/notices/{notice_id}/review")
 def review_notice(notice_id: int, company: Company):
     return review(notice_id, company)
@@ -540,9 +559,16 @@ def report(notice_id: int, company: Company):
               f"과거 결과 시점 기준  {f['availability_basis']}",
               f"가격 기준  {f['price_basis_evidence']}",
               f"가격 표본  {f['price_samples']}건",
-              f"경쟁도  {f['competition']} · 과거 참가/투찰 수 중앙값 {f['competitors']}건"
-              if f["competitors"] is not None else "경쟁도  산출 보류",
-              f"경쟁도 표본  {f['competition_samples']}건", f["message"]]
+              f"통계 기준 예상 참여업체 수  {f['competitors']}곳"
+              if f["competitors"] is not None else "통계 기준 예상 참여업체 수  산출 보류",
+              f"참여업체 수 표본  {f['competition_samples']}건", f["message"]]
+    market = f["regional_competition"]
+    if "grade" in market:
+        lines.append(f"지역 경쟁강도  {market['grade']} · {market['area']} · "
+                     f"예상 {market['expected_participants']}곳 / 관측 {market['observed_firms']}곳 "
+                     f"({market['participation_pct']}%, 과거 {market['sample_count']}공고)")
+    else:
+        lines.append("지역 경쟁강도  산출 보류 · " + market["reason"])
     ml = f.get("ml", {})
     if "participants" in ml:
         lines.append(f"ML 예상 참여업체 수  {ml['participants']['value']}곳")

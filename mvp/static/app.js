@@ -132,6 +132,65 @@ function showMLForecast(models = {}) {
   return estimates.length ? '<h4>ML 비교 예측</h4><div class="metrics">' + estimates.join("") + '</div>' : "";
 }
 
+function regionalMetric(market = {}) {
+  if (!market.grade) return metric("지역 경쟁강도", "산출 보류", market.reason || "비교 표본을 확인할 수 없습니다.");
+  return metric("지역 경쟁강도", market.grade + " · " + number.format(market.participation_pct) + "%",
+    market.area + " · 예상 " + number.format(market.expected_participants) + "곳 / 과거 고유 " +
+    number.format(market.observed_firms) + "곳 · " + market.forecast_method + " · 최근 " + market.lookback_days + "일");
+}
+
+const modelTargets = {participants: "참여업체 수", award_amount: "낙찰가"};
+
+function maeText(groups = {}) {
+  return Object.entries(groups).map(([unit, row]) =>
+    (unit === "total" ? "총액" : unit) + " · 기준선 " + number.format(row.baseline_mae) +
+    " / ML " + number.format(row.ml_mae) + " · " + row.paired + "건").join(" | ");
+}
+
+function connectRetraining(notice) {
+  const panel = byId("model-maintenance");
+  const status = byId("maintenance-status");
+  const buttons = [...panel.querySelectorAll("[data-model-target]")];
+  const url = "/api/forecast/retraining/" + notice.source;
+  let requested = false;
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || requested) return;
+    try {
+      const state = await (await api(url)).json();
+      if (!requested) status.textContent = Object.entries(state.models).map(([target, groups]) =>
+        modelTargets[target] + " MAE " + (maeText(groups) || "비교 표본 부족") +
+        (state.latest[target] ? " · 최근 실행 " + state.latest[target].message : "")).join("\n") ||
+        "저장된 모델이 없습니다.";
+    } catch (error) {
+      if (!requested) status.textContent = error.message;
+    }
+  });
+  for (const button of buttons) {
+    button.addEventListener("click", async () => {
+      requested = true;
+      buttons.forEach((item) => { item.disabled = true; });
+      status.textContent = "같은 시험 공고의 MAE를 다시 확인하고 있습니다.";
+      try {
+        const outcome = await (await api(url + "/" + button.dataset.modelTarget, {method:"POST"})).json();
+        const current = maeText(outcome.current_mae);
+        const candidate = maeText(outcome.candidate_mae);
+        const message = [outcome.message, current && "기존 " + current, candidate && "후보 " + candidate].filter(Boolean).join("\n");
+        if (outcome.status === "promoted" && active === notice.id && panel.isConnected) {
+          await selectNotice(notice.id);
+          const updated = byId("model-maintenance");
+          if (active === notice.id && updated) updated.open = true;
+        } else {
+          status.textContent = message;
+        }
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        buttons.forEach((item) => { item.disabled = false; });
+      }
+    });
+  }
+}
+
 function showReview(review) {
   const n = review.notice, f = review.forecast, url = safeUrl(n.notice_url);
   const now = new Date();
@@ -155,15 +214,20 @@ function showReview(review) {
     '<div class="section"><h3>투찰가와 경쟁도</h3><div class="metrics">' +
     metric("투찰가 참고 범위", range, "과거 가격 표본 " + f.price_samples + "건") +
     metric(f.reference_label, money(f.reference_amount), f.price_basis_evidence) +
-    metric("예상 경쟁도", f.competition || "산출 보류", f.competitors == null ?
-      "과거 표본 " + f.competition_samples + "건" : "참가·투찰 수 중앙값 " + f.competitors + "건") +
+    regionalMetric(f.regional_competition) +
     '</div><p class="caption">' + escape(f.message) + '</p><p class="caption">비교 기준 ' +
-    dateTime(f.cutoff) + ' (' + escape(f.cutoff_basis) + ', 한국시간) · 과거 결과 시점 '+ escape(f.availability_basis) + '</p>' + showMLForecast(f.ml) + '</div>' +
+    dateTime(f.cutoff) + ' (' + escape(f.cutoff_basis) + ', 한국시간) · 과거 결과 시점 '+ escape(f.availability_basis) + '</p>' + showMLForecast(f.ml) +
+    '<details id="model-maintenance" class="model-maintenance"><summary>모델 성능 및 재학습</summary>' +
+    '<p class="caption">같은 시험 공고 20건 이상에서 MAE가 기준보다 크게 증가하면 재학습합니다.</p>' +
+    '<div class="actions"><button type="button" class="secondary" data-model-target="participants">참여업체 수 검증·재학습</button>' +
+    '<button type="button" class="secondary" data-model-target="award_amount">낙찰가 검증·재학습</button></div>' +
+    '<p id="maintenance-status" class="caption" aria-live="polite"></p></details></div>' +
     '<details class="section document-section"><summary>공고문 파일 관리</summary><div class="document-actions">' +
     '<label class="sr" for="document-file">공고문 파일</label><input type="file" id="document-file" accept=".hwp,.hwpx,.pdf,.docx,.txt">' +
     '<button id="analyze-document">근거 수집·저장</button></div><div id="document-result" aria-live="polite"></div>' +
     showFiles(review.evidence?.files || []) + '</details>';
   connectDocumentAnalysis(n);
+  connectRetraining(n);
   byId("download-report").addEventListener("click", async () => {
     try {
       const response = await api(reportUrl, post());

@@ -19,3 +19,5 @@
 .notice-match-control{display:flex;align-items:center;gap:7px;margin-top:10px;font-weight:700;cursor:pointer}
 
 .notice-match-result{margin:0;padding:10px 16px;background:var(--wash)}
+
+.model-maintenance{margin-top:14px}.model-maintenance summary{cursor:pointer;font-weight:700}#maintenance-status{white-space:pre-line}

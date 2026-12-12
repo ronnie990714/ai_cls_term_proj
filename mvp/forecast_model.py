@@ -137,7 +137,7 @@ def predict(model, subject, features):
     return round(estimate,2 if subject.price_group[0] == "unit" else 0)
 
 
-def live_forecast(query, notice, cutoff):
+def live_forecast(query, notice, cutoff, history=None):
     if not cutoff:
         return {}
     models = query("""
@@ -151,7 +151,7 @@ def live_forecast(query, notice, cutoff):
     if raw is None:
         return {}
     subject = subject_for(notice, raw, cutoff)
-    history = list(openings(query, notice["source"]))
+    history = history() if history is not None else list(openings(query, notice["source"]))
     result = {}
     for row in models:
         target = row["target"]

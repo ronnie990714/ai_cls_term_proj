@@ -25,7 +25,7 @@ docker compose down
 테스트는 회귀 테스트와 실제 컨테이너의 화면·API 응답을 확인합니다. `docker compose down` 이후에도 MariaDB 볼륨의 데이터는 유지됩니다.
 
 `BID_WEB_PORT`로 호스트 포트를 바꿀 수 있습니다.
-MariaDB 기동 확인 후 마이그레이션 001~008을 적용하고 앱을 시작합니다. MariaDB는 외부 포트를 열지 않으며, Compose 프로젝트의 `bid_data` 볼륨에 저장됩니다. 기존 로컬 `sqldb`의 데이터는 새 볼륨에 자동 복제되지 않습니다. 기본 비밀번호는 로컬 개발 전용이며, 새 볼륨을 처음 시작하기 전에 `BID_COMPOSE_ROOT_PASSWORD`, `BID_COMPOSE_APP_PASSWORD`, `BID_COMPOSE_COLLECTOR_PASSWORD`를 설정할 수 있습니다.
+MariaDB 기동 확인 후 마이그레이션 001~009을 적용하고 앱을 시작합니다. MariaDB는 외부 포트를 열지 않으며, Compose 프로젝트의 `bid_data` 볼륨에 저장됩니다. 기존 로컬 `sqldb`의 데이터는 새 볼륨에 자동 복제되지 않습니다. 기본 비밀번호는 로컬 개발 전용이며, 새 볼륨을 처음 시작하기 전에 `BID_COMPOSE_ROOT_PASSWORD`, `BID_COMPOSE_APP_PASSWORD`, `BID_COMPOSE_COLLECTOR_PASSWORD`를 설정할 수 있습니다.
 
 ## 데이터 수집과 문서 근거 저장
 
@@ -51,7 +51,7 @@ docker compose exec app python -m scripts.structure_notice_evidence --refresh
 
 ## 기존 로컬 MariaDB로 실행
 
-기존 `sqldb`에 마이그레이션 001~008을 적용합니다. 프로젝트 루트의 `.env.mvp` 또는 환경 변수에서 `BID_DB_HOST`, `BID_DB_PORT`, `BID_DB_NAME`, `BID_DB_USER`, `BID_DB_PASSWORD`를 설정합니다. 앱 계정에는 `bid` 조회와 `bid_document_extract`, `bid_document_block`, `bid_document_requirement`의 INSERT·UPDATE 권한이 필요합니다.
+기존 `sqldb`에 마이그레이션 001~009을 적용합니다. 프로젝트 루트의 `.env.mvp` 또는 환경 변수에서 `BID_DB_HOST`, `BID_DB_PORT`, `BID_DB_NAME`, `BID_DB_USER`, `BID_DB_PASSWORD`를 설정합니다. 앱 계정에는 `bid` 조회와 `bid_document_extract`, `bid_document_block`, `bid_document_requirement`의 INSERT·UPDATE 권한이 필요합니다.
 
 ```powershell
 py -3.11 -m venv myvenv
@@ -102,3 +102,15 @@ docker compose --profile tools run --rm collector python -m scripts.train_bid_fo
 ```
 
 적재된 업체별 투찰 이력으로 예상 참여업체 수와 낙찰가의 규제 회귀 모델을 학습합니다. 학습에는 API 키가 필요하지 않습니다. 날짜순으로 분리한 실제 공고에서 현재 통계 방식과 같은 공고의 오차를 비교합니다. 결과와 적용 범위는 [시간순 검증 결과](docs/forecast-validation.md)에서 확인할 수 있습니다.
+
+## 모델 재학습과 지역 경쟁강도
+
+공고 상세의 **모델 성능 및 재학습**에서 참여업체 수 또는 낙찰가의 검증·재학습을 요청합니다. API는 `POST /api/forecast/retraining/{source}/{target}`이며 최근 결과는 `GET /api/forecast/retraining/{source}`에서 확인합니다. 같은 시험 공고 중앙값 기준선과 ML의 MAE를 비교합니다. 같은 비교군에서 20건 이상이고 차이가 기준선 MAE의 20% 이상이며 참여업체 수는 5곳, 낙찰가는 1원 이상 차이 날 때 재학습합니다. 금액 MAE는 총액과 단가 단위별로 비교합니다. 후보 모델은 같은 시험 표본에서 악화된 비교군이 없고 재학습을 유발한 비교군의 MAE가 하나 이상 개선된 경우 적용합니다.
+
+지역 경쟁강도는 **예상 참여업체 수 ÷ 최근 365일 내 같은 플랫폼·같은 허용 지역 공고에 투찰한 고유 업체 수**입니다. 동일 업체는 여러 공고에 투찰했어도 분모에 한 번만 포함합니다. 예측 시점 전에 결과가 공개된 과거 공고 3건 이상을 사용합니다. MAE가 개선된 검증 표본 20건 이상의 참여업체 수 ML 모델을 사용할 수 있으면 그 값을 쓰고, 그 외에는 같은 지역의 과거 참여업체 수 중앙값을 적용합니다. 비교 등급은 10% 미만 낮음, 10% 이상 25% 미만 보통, 25% 이상 높음입니다. 과거 공고에서 관측한 업체 풀을 기준으로 한 비교 지표이며 전체 적격 업체 수는 포함하지 않습니다.
+
+eaT는 입찰공고 원본의 지역 조건을 사용합니다. 나라장터는 공식 참가가능지역 상세를 별도로 수집합니다.
+
+```sh
+docker compose --profile tools run --rm collector python -m scripts.import_g2b_market_regions
+```

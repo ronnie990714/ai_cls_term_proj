@@ -7,7 +7,7 @@ from pymysql.constants import CLIENT
 
 
 def main():
-    tables = ("bid_document_extract", "bid_document_block", "bid_document_requirement")
+    tables = ("bid_document_extract", "bid_document_block", "bid_document_requirement", "bid_forecast_retraining", "bid_forecast_model")
     with pymysql.connect(host=os.environ["BID_SQL_HOST"], user="root",
                          password=os.environ["BID_COMPOSE_ROOT_PASSWORD"], autocommit=True,
                          charset="utf8mb4", client_flag=CLIENT.MULTI_STATEMENTS) as conn, conn.cursor() as cursor:

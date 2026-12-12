@@ -8,6 +8,7 @@ from statistics import mean
 from mvp.app import estimate, rows
 from mvp.forecast_data import LEGACY_HISTORY, openings
 from mvp.forecast_model import FEATURE_VERSION, TARGETS, fit, historical_features, predict
+from mvp.forecast_maintenance import RETRAIN_LOCK
 from scripts.import_bid_submissions import connect
 
 BASELINE_FIELD = {"participants":"competitors", "award_amount":"center"}
@@ -113,19 +114,24 @@ def evaluate(model, target, holdout, legacy):
             "all_baseline_error":mean(all_baseline) if all_baseline else None}
 
 
+def fit_candidate(train, validation, target):
+    validation_error,mode,keys,alpha,transform = select_model(train,validation,target)
+    return fit(trim(train+validation,keys),target,alpha,transform), {
+        "validation_error":validation_error,"alpha":alpha,"features":mode,"transform":transform,
+    }
+
+
 def validate(source, history, target, legacy):
     train,validation,holdout,validation_begin,test_begin = partition(history,target)
     minimum = 4 if target == "award_amount" else 8
     if len(train)<minimum or len(validation)<3 or not holdout:
         raise ValueError(f"{source}/{target}: not enough publishable train/validation/holdout records"
                          f" ({len(train)}/{len(validation)}/{len(holdout)})")
-    validation_error,mode,keys,alpha,transform = select_model(train,validation,target)
-    final = fit(trim(train+validation,keys),target,alpha,transform)
+    final,selection = fit_candidate(train,validation,target)
     outcome = evaluate(final,target,holdout,legacy)
-    outcome.update(source=source,target=target,train=len(train),validation=len(validation),
+    outcome.update(selection,source=source,target=target,train=len(train),validation=len(validation),
                    validation_begin=validation_begin.isoformat(),holdout_begin=test_begin.isoformat(),
-                   holdout_end=holdout[-1][0].subject.cutoff.isoformat(),validation_error=validation_error,
-                   alpha=alpha,features=mode,transform=transform)
+                   holdout_end=holdout[-1][0].subject.cutoff.isoformat())
     return final,test_begin,outcome
 
 
@@ -151,6 +157,9 @@ def main():
             print(json.dumps(metrics,ensure_ascii=False,allow_nan=False),flush=True)
     if args.save and results:
         with connect() as db,db.cursor() as cursor:
+            cursor.execute("SELECT GET_LOCK(%s,0) AS acquired",(RETRAIN_LOCK,))
+            if cursor.fetchone()["acquired"] != 1:
+                raise SystemExit("모델 재학습 중입니다. 완료 후 다시 저장하세요.")
             cursor.executemany("""
                 INSERT INTO bid_forecast_model (source,target,feature_version,validation_end,model_json,holdout_json)
                 VALUES (%s,%s,%s,%s,%s,%s)
