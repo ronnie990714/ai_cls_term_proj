@@ -191,41 +191,89 @@ function connectRetraining(notice) {
   }
 }
 
+function reviewSummary(review, qualificationIssues, documentIssues) {
+  const forecast = review.forecast;
+  const market = forecast.regional_competition || {};
+  const price = forecast.ml?.award_amount;
+  const expected = market.expected_participants ?? forecast.ml?.participants?.value ?? forecast.competitors;
+  const count = expected == null ? "예상 참여업체 수 보류" : "예상 " + number.format(expected) + "개사 참여";
+  const competitionNote = market.grade ? count + " · " + market.area :
+    expected == null ? market.reason || count : count + " · 지역 등급 보류";
+  const priceValue = forecast.center != null ? money(forecast.center) + (forecast.price_unit ? "/" + forecast.price_unit : "") :
+    price ? money(price.value) + (price.unit ? "/" + price.unit : "") : "산출 보류";
+  const priceNote = forecast.center != null ? "유사 공고 " + number.format(forecast.price_samples) + "건 기준" :
+    price ? "ML 참고값 · 통계 범위 보류" : forecast.message || "비교 가격 자료 부족";
+  const issues = [
+    qualificationIssues.length && "참가요건 " + number.format(qualificationIssues.length) + "건",
+    documentIssues.length && "제출서류 " + number.format(documentIssues.length) + "건",
+  ].filter(Boolean).join(" · ");
+  const qualificationNote = issues ? "확인할 항목 · " + issues :
+    review.document_checklist.some((item) => item.type === "documents") ? "확인된 보완 항목 없음" : "저장된 제출서류 조항 없음";
+  const tone = review.overall === "미충족 항목 있음" ? "fail" :
+    review.overall === "확인한 조건 충족" ? "pass" : "pending";
+  const cards = [
+    ["qualification-details", "참가요건·제출서류", review.overall, qualificationNote, tone],
+    ["competition-details", "지역 경쟁강도", market.grade || "산출 보류", competitionNote, market.grade ? "neutral" : "pending"],
+    ["price-details", "예상 낙찰가", priceValue, priceNote, priceValue === "산출 보류" ? "pending" : "neutral"],
+  ];
+  return '<nav class="review-summary" aria-label="입찰 판단 요약">' + cards.map(([target, label, value, note, state]) =>
+    '<button type="button" class="review-card" data-review-section="' + target + '" data-tone="' + state + '">' +
+    '<span class="review-card-label">' + escape(label) + '</span>' +
+    '<strong>' + escape(value) + '</strong><span class="review-card-note">' + escape(note) + '</span></button>'
+  ).join("") + '</nav>';
+}
+
 function showReview(review) {
   const n = review.notice, f = review.forecast, url = safeUrl(n.notice_url);
   const now = new Date();
   const closed = n.bid_closes_at && new Date(n.bid_closes_at + "+09:00") < now;
   const range = f.center == null ? "산출 보류" : money(f.lower) + " ~ " + money(f.upper) + (f.price_unit ? "/" + f.price_unit : "");
   const reportUrl = "/api/notices/" + n.id + "/report";
-  byId("detail").innerHTML =
+  const qualificationIssues = review.issues.filter((item) => item.type === "eligibility");
+  const documentIssues = review.issues.filter((item) => item.type === "documents");
+  const detail = byId("detail");
+  detail.innerHTML =
     '<div class="detail-head">' + badge(n.source) +
     (closed ? '<span class="state">마감된 공고</span>' : '') +
     '<h2>' + escape(n.title) + '</h2><p>' + escape(n.source_notice_no) + ' ' + escape(n.source_notice_order) +
     ' · ' + escape(n.announcing_org_name || n.demand_org_name || "기관 미확인") +
-    '</p><p>입찰 마감 ' + dateTime(n.bid_closes_at) + '</p><div class="actions">' +
+    '</p><p>입찰 마감 ' + dateTime(n.bid_closes_at) + '</p>' +
+    reviewSummary(review, qualificationIssues, documentIssues) + '<div class="actions">' +
     '<button id="download-report">검토 보고서 다운로드</button>' +
     (url ? '<a href="' + escape(url) + '" target="_blank" rel="noopener noreferrer">공고 원문 ↗</a>' :
       '<span class="muted">원문 링크 미수집</span>') + '<span id="report-status" aria-live="polite"></span></div></div>' +
-    showQualification(review) +
+    showQualification(review.overall, qualificationIssues) +
     '<div class="section"><h3>제출서류 준비</h3>' +
-    showIssueGroups(review.issues.filter((item) => item.type === "documents"), "미준비") +
+    showIssueGroups(documentIssues, "미준비") +
     (review.document_checklist.some((item) => item.type === "documents") ? '' :
       '<p class="caption">저장된 제출서류 조항이 없습니다.</p>') + '</div>' +
-    '<div class="section"><h3>투찰가와 경쟁도</h3><div class="metrics">' +
+    '<section id="competition-details" tabindex="-1" class="section review-target" aria-labelledby="competition-title">' +
+    '<h3 id="competition-title">경쟁강도 근거</h3><div class="metrics forecast-metrics">' +
+    regionalMetric(f.regional_competition) +
+    metric("통계 기준 예상 참여업체 수", f.competitors == null ? "산출 보류" : number.format(f.competitors) + "개사",
+      "과거 참여업체 수 표본 " + number.format(f.competition_samples) + "건") + '</div></section>' +
+    '<section id="price-details" tabindex="-1" class="section review-target" aria-labelledby="price-title">' +
+    '<h3 id="price-title">예상 낙찰가 근거</h3><div class="metrics forecast-metrics">' +
     metric("투찰가 참고 범위", range, "과거 가격 표본 " + f.price_samples + "건") +
     metric(f.reference_label, money(f.reference_amount), f.price_basis_evidence) +
-    regionalMetric(f.regional_competition) +
     '</div><p class="caption">' + escape(f.message) + '</p><p class="caption">비교 기준 ' +
     dateTime(f.cutoff) + ' (' + escape(f.cutoff_basis) + ', 한국시간) · 과거 결과 시점 '+ escape(f.availability_basis) + '</p>' + showMLForecast(f.ml) +
     '<details id="model-maintenance" class="model-maintenance"><summary>모델 성능 및 재학습</summary>' +
     '<p class="caption">같은 시험 공고 20건 이상에서 MAE가 기준보다 크게 증가하면 재학습합니다.</p>' +
     '<div class="actions"><button type="button" class="secondary" data-model-target="participants">참여업체 수 검증·재학습</button>' +
     '<button type="button" class="secondary" data-model-target="award_amount">낙찰가 검증·재학습</button></div>' +
-    '<p id="maintenance-status" class="caption" aria-live="polite"></p></details></div>' +
+    '<p id="maintenance-status" class="caption" aria-live="polite"></p></details></section>' +
     '<details class="section document-section"><summary>공고문 파일 관리</summary><div class="document-actions">' +
     '<label class="sr" for="document-file">공고문 파일</label><input type="file" id="document-file" accept=".hwp,.hwpx,.pdf,.docx,.txt">' +
     '<button id="analyze-document">근거 수집·저장</button></div><div id="document-result" aria-live="polite"></div>' +
     showFiles(review.evidence?.files || []) + '</details>';
+  for (const button of detail.querySelectorAll("[data-review-section]")) {
+    button.addEventListener("click", () => {
+      const section = byId(button.dataset.reviewSection);
+      section.focus({preventScroll: true});
+      section.scrollIntoView({block: "start"});
+    });
+  }
   connectDocumentAnalysis(n);
   connectRetraining(n);
   byId("download-report").addEventListener("click", async () => {
@@ -245,7 +293,7 @@ function showReview(review) {
   });
 }
 
-async function selectNotice(id) {
+async function selectNotice(id, {reveal = false} = {}) {
   active = id;
   const version = ++detailVersion;
   for (const button of byId("notices").querySelectorAll("[data-id]")) {
@@ -254,7 +302,12 @@ async function selectNotice(id) {
   byId("detail").innerHTML = '<p class="empty">공고를 검토하는 중입니다.</p>';
   try {
     const result = await (await api("/api/notices/" + id + "/review", post())).json();
-    if (detailVersion === version) showReview(result);
+    if (detailVersion === version) {
+      showReview(result);
+      if (reveal && window.matchMedia("(max-width: 760px)").matches) {
+        byId("detail").scrollIntoView({block: "start"});
+      }
+    }
   } catch (error) {
     if (detailVersion === version) byId("detail").innerHTML = '<p class="empty">' + escape(error.message) + '</p>';
   }
@@ -262,7 +315,7 @@ async function selectNotice(id) {
 
 byId("notices").addEventListener("click", (event) => {
   const notice = event.target.closest("[data-id]");
-  if (notice) selectNotice(Number(notice.dataset.id));
+  if (notice) selectNotice(Number(notice.dataset.id), {reveal: true});
 });
 byId("search").addEventListener("submit", (event) => {
   event.preventDefault(); searchQuery = byId("query").value; page = 1; loadNotices();
@@ -380,11 +433,10 @@ showCompany();
 loadNotices();
 
 
-function showQualification(review) {
-  const issues = review.issues.filter((item) => item.type === "eligibility");
-  const state = review.overall;
+function showQualification(state, issues) {
   const tone = state === "미충족 항목 있음" ? " fail" : state === "확인한 조건 충족" ? " pass" : "";
-  return '<section class="section qualification"><h3>내 업체의 참가자격 <span class="state' + tone + '">' +
+  return '<section id="qualification-details" tabindex="-1" class="section qualification review-target" aria-labelledby="qualification-title">' +
+    '<h3 id="qualification-title">내 업체의 참가자격 <span class="state' + tone + '">' +
     escape(state) + '</span></h3>' + showIssueGroups(issues, "미충족") + '</section>';
 }
 
