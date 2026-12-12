@@ -5,8 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from xml.etree import ElementTree as ET
 
-from import_bid_day import amount, api_key, literal, query_db
-from import_bid_range import insert_values, request
+if __package__:
+    from .import_bid_day import amount, api_key, literal, query_db
+    from .import_bid_range import insert_values, request
+else:
+    from import_bid_day import amount, api_key, literal, query_db
+    from import_bid_range import insert_values, request
 
 PATH = "/B552845/eaTPubServiceN4/eaTBdngListN4"
 PAGE_SIZE = 200

@@ -10,7 +10,10 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 from xml.etree import ElementTree as ET
 
-from import_bid_day import BASE, ENDPOINTS, amount, api_key, literal, normalize, query_db, timestamp
+if __package__:
+    from .import_bid_day import BASE, ENDPOINTS, amount, api_key, literal, normalize, query_db, timestamp
+else:
+    from import_bid_day import BASE, ENDPOINTS, amount, api_key, literal, normalize, query_db, timestamp
 
 AWARDS = {
     "g2b": "/1230000/as/ScsbidInfoService/getScsbidListSttusThng",
@@ -79,6 +82,8 @@ def page_data(source, kind, start, end, page, key, org):
         params.update(bidOpentStsrDt=first, bidOpentEndDt=last)
     root = ET.fromstring(request(path, params))
     code = root.findtext("./header/resultCode")
+    if code == "5" and root.findtext("./header/resultMsg") == "NO_DATA_ERROR":
+        return 0, []
     if code not in ("00", "03"):
         raise RuntimeError(f"eaT API code {code if (code or '').isdigit() else 'unknown'}")
     return int(root.findtext("./body/totalCount") or 0), [
