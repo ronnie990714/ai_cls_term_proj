@@ -15,3 +15,7 @@
 .issue-group .doc-item p{margin:4px 0}
 .issue-group blockquote{color:var(--muted);white-space:pre-wrap}
 .file-list{padding-left:20px}
+
+.notice-match-control{display:flex;align-items:center;gap:7px;margin-top:10px;font-weight:700;cursor:pointer}
+
+.notice-match-result{margin:0;padding:10px 16px;background:var(--wash)}

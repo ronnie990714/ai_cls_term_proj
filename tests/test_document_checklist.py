@@ -1,7 +1,10 @@
 import unittest
-from datetime import date
+from copy import deepcopy
+from datetime import date, datetime
+import json
+from unittest.mock import patch
 
-from mvp.app import Company, eat_region_check, qualification_summary
+from mvp.app import Company, eat_region_check, evaluation, matching_notices, qualification_summary
 from mvp.checklist import match_clause, structure
 
 
@@ -84,3 +87,55 @@ class ChecklistTests(unittest.TestCase):
         status, issues = qualification_summary([], rows, None, None)
         self.assertEqual(status, "추가 확인 필요")
         self.assertEqual([row["type"] for row in issues], ["documents", "eligibility"])
+
+
+    def test_matching_list_excludes_unverified_or_conflicting_conditions(self):
+        region_clause = "라. 지역제한경쟁입니다. (부산/전체) (지사투찰 허용안함)"
+        def candidate(notice_id, extract, region="부산/전체", truncated=False):
+            return {
+                "id": notice_id, "source":"eat", "bid_closes_at":datetime(2099,1,1),
+                "payload":f"<item><lmtCndtnCdDtl>{region}</lmtCndtnCdDtl></item>",
+                "evidence_id":extract, "truncated":truncated, "skipped_json":"[]",
+            }
+
+        def requirement(extract, text):
+            clause = self.row("eligibility",text)
+            return {"extract_id":extract, "type":"eligibility", "section":"",
+                    "quote":text, "structured_json":json.dumps(clause["structure"])}
+
+        notices = [candidate(1,11), candidate(2,12), candidate(3,None),
+                   candidate(4,14,"서울/전체"), candidate(5,15,truncated=True)]
+        clauses = [requirement(i,region_clause) for i in (11,12,14,15)]
+        clauses.append(requirement(12,"납품 실적을 별도로 확인합니다."))
+        company = Company(region="부산광역시",office="main")
+        with patch("mvp.app.rows",side_effect=deepcopy([notices,clauses])):
+            result = matching_notices(company,q="",source="eat",page=1)
+        self.assertEqual([item["id"] for item in result["items"]],[1])
+        self.assertEqual(result["items"][0]["qualification_status"],"확인한 조건 충족")
+        self.assertEqual(result["total"],1)
+        self.assertEqual(result["excluded_pending"],3)
+
+        with patch("mvp.app.rows",side_effect=deepcopy([notices,clauses])):
+            result = matching_notices(company,q="",source="eat",page=1,include_pending=True)
+        self.assertEqual([item["id"] for item in result["items"]],[1,2,3,5])
+        self.assertEqual(result["included_pending"],3)
+        self.assertEqual(result["items"][1]["pending_reasons"],["자격 조건"])
+        self.assertEqual(result["items"][2]["pending_reasons"],["공고문 확인"])
+
+    def test_province_wide_eat_requirement_is_independent_of_other_entries(self):
+        for province in ("경기도", "경기"):
+            for locality in ("", "수원시"):
+                profile = Company(region=province,locality=locality)
+                self.assertEqual(eat_region_check("경기/전체",profile)[0],"충족")
+                self.assertEqual(eat_region_check("전남광주 / 순천시, 경기 / 전체",profile)[0],"충족")
+        self.assertEqual(eat_region_check("경기/전체",Company(region="서울특별시"))[0],"미충족")
+        self.assertEqual(eat_region_check("경기/전체, 전남광주/순천시",Company(region="전라남도"))[0],"확인 필요")
+        self.assertEqual(eat_region_check("경기/성남시",Company(region="경기도"))[0],"확인 필요")
+
+    def test_eat_unselected_qualification_does_not_drop_actual_conditions(self):
+        notice = {"source":"eat"}
+        self.assertEqual(evaluation(notice,{"qlfcLmtItmCd":"선택 안함"},Company()),[])
+        checks = evaluation(notice,{"qlfcLmtItmCd":"선택안함, 수요기관별  1개 식품군에만 입찰 가능",
+                                    "etcQlfcLmtCn":"오전 9시까지 납품"},Company())
+        self.assertEqual([check["label"] for check in checks],["수요기관별 식품군 중복 입찰","기타 자격 조건"])
+        self.assertTrue(all(check["state"]=="확인 필요" for check in checks))

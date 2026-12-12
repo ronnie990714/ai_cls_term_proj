@@ -11,7 +11,6 @@ let company = {name: "", bid_site_name: "", region: "", locality: "", office: ""
   licenses: [], license_inventory_confirmed: false, haccp: [], haccp_inventory_confirmed: false,
   cold_storage: "", ambient_storage: "", delivery_vehicle: "", vehicle_temperature: "",
   certificates: [], credentials_confirmed: false, prepared_documents: [], documents_confirmed: false};
-let haccpCategories = [];
 try {
   const stored = JSON.parse(localStorage.getItem("bid-company") || "null");
   if (stored && Array.isArray(stored.certificates)) company = {...company, ...stored};
@@ -20,6 +19,12 @@ try {
 }
 let page = 1, pages = 1, active = null, listVersion = 0, detailVersion = 0;
 let searchQuery = "";
+const matchFilter = byId("notice-matches");
+const pendingFilter = byId("notice-pending");
+const initialFilters = new URL(window.location.href).searchParams;
+matchFilter.checked = initialFilters.get("matches") === "1";
+pendingFilter.checked = initialFilters.get("pending") === "1";
+byId("notice-match-options").hidden = !matchFilter.checked;
 
 async function api(url, options) {
   const response = await fetch(url, options);
@@ -44,21 +49,45 @@ function badge(source) {
 
 async function loadNotices() {
   const version = ++listVersion;
+  const matches = matchFilter.checked;
+  const list = byId("notices");
+  const matchResult = byId("notice-match-result");
+  list.setAttribute("aria-busy", "true");
+  list.innerHTML = '<p class="empty">공고를 불러오는 중입니다.</p>';
+  matchResult.hidden = true;
+  byId("count").textContent = "";
+  byId("previous").disabled = true;
+  byId("next").disabled = true;
   try {
     const params = new URLSearchParams({q: searchQuery, source: byId("source").value, page});
-    const data = await (await api("/api/notices?" + params)).json();
+    if (matches && pendingFilter.checked) params.set("include_pending", "true");
+    const data = await (await (matches ? api("/api/notices/matches?" + params, post()) :
+      api("/api/notices?" + params))).json();
     if (version !== listVersion) return;
     pages = Math.max(1, Math.ceil(data.total / data.page_size));
     byId("count").textContent = number.format(data.total) + "건";
     byId("page-label").textContent = page + " / " + pages;
     byId("previous").disabled = page <= 1;
     byId("next").disabled = page >= pages;
-    byId("notices").innerHTML = data.items.map((item) =>
+    if (matches && (data.excluded_pending || data.included_pending)) {
+      matchResult.textContent = data.included_pending ?
+        "추가 확인이 필요한 공고 " + number.format(data.included_pending) + "건을 함께 표시합니다." :
+        "추가 확인이 필요한 공고 " + number.format(data.excluded_pending) + "건을 따로 볼 수 있습니다.";
+      matchResult.hidden = false;
+    }
+    list.innerHTML = data.items.map((item) =>
       '<button class="notice" data-id="' + item.id + '" aria-current="' + (item.id === active) + '">' +
-      badge(item.source) + '<strong>' + escape(item.title) + '</strong><small>' +
+      badge(item.source) + (item.qualification_status ? ' <span class="state">' + escape(item.qualification_status) + '</span>' : "") + '<strong>' + escape(item.title) + '</strong><small>' +
       escape(item.announcing_org_name || item.demand_org_name || "기관 미확인") + ' · ' +
-      dateTime(item.bid_closes_at) + '</small></button>').join("") ||
-      '<p class="empty">조건에 맞는 공고가 없습니다.</p>';
+      dateTime(item.bid_closes_at) + '</small>' +
+      (item.pending_reasons?.length ?
+        '<small>확인 항목 ' + escape(item.pending_reasons.slice(0, 3).join(" · ")) +
+        (item.pending_reasons.length > 3 ? " 외 " + (item.pending_reasons.length - 3) + "개" : "") + '</small>' : '') +
+      '</button>').join("") ||
+      (matches ? '<p class="empty">' + (data.excluded_pending ?
+        '충족이 확인된 공고가 없습니다. 위에서 추가 확인 필요 공고도 볼 수 있습니다.' :
+        '목록에 표시할 공고가 없습니다. 업체 정보나 검색 조건을 확인해 주세요.') + '</p>' :
+        '<p class="empty">조건에 맞는 공고가 없습니다.</p>');
     if (!data.items.some((item) => item.id === active)) {
       active = null;
       ++detailVersion;
@@ -66,7 +95,13 @@ async function loadNotices() {
       else byId("detail").innerHTML = '<p class="empty">검토할 공고를 검색해 주세요.</p>';
     }
   } catch (error) {
-    if (version === listVersion) byId("notices").innerHTML = '<p class="empty">' + escape(error.message) + '</p>';
+    if (version === listVersion) {
+      list.innerHTML = '<p class="empty">' + escape(error.message) + '</p>';
+      byId("page-label").textContent = "";
+      if (active === null) byId("detail").innerHTML = '<p class="empty">공고 목록을 불러오지 못했습니다.</p>';
+    }
+  } finally {
+    if (version === listVersion) list.setAttribute("aria-busy", "false");
   }
 }
 
@@ -168,6 +203,27 @@ byId("search").addEventListener("submit", (event) => {
   event.preventDefault(); searchQuery = byId("query").value; page = 1; loadNotices();
 });
 byId("source").addEventListener("change", () => { page = 1; loadNotices(); });
+function reloadFilteredNotices() {
+  page = 1;
+  active = null;
+  ++detailVersion;
+  byId("detail").innerHTML = '<p class="empty">공고를 불러오는 중입니다.</p>';
+  loadNotices();
+}
+
+function updateMatchFilters() {
+  byId("notice-match-options").hidden = !matchFilter.checked;
+  const url = new URL(window.location.href);
+  if (matchFilter.checked) url.searchParams.set("matches", "1");
+  else url.searchParams.delete("matches");
+  if (matchFilter.checked && pendingFilter.checked) url.searchParams.set("pending", "1");
+  else url.searchParams.delete("pending");
+  window.history.replaceState(null, "", url);
+  reloadFilteredNotices();
+}
+
+matchFilter.addEventListener("change", updateMatchFilters);
+pendingFilter.addEventListener("change", updateMatchFilters);
 byId("previous").addEventListener("click", () => { if (page > 1) { page--; loadNotices(); } });
 byId("next").addEventListener("click", () => { if (page < pages) { page++; loadNotices(); } });
 const profileFields = {
@@ -187,8 +243,6 @@ function addProfileEntry(kind, values = {}) {
   }
   showProfileError("");
   const entry = byId(kind + "-entry-template").content.firstElementChild.cloneNode(true);
-  const category = entry.querySelector('[data-field="category"]');
-  if (category) for (const value of haccpCategories) category.add(new Option(value, value));
   for (const input of entry.querySelectorAll("[data-field]")) {
     if (values[input.dataset.field] != null) input.value = values[input.dataset.field];
   }
@@ -251,30 +305,13 @@ byId("company-form").addEventListener("submit", (event) => {
   company = updated;
   showCompany();
   byId("company").close();
-  if (active !== null) selectNotice(active);
+  if (matchFilter.checked) {
+    reloadFilteredNotices();
+  } else if (active !== null) {
+    selectNotice(active);
+  }
 });
-async function prepareProfile() {
-  const meta = await (await api("/api/meta")).json();
-  haccpCategories = meta.haccp_categories;
-  for (const id of ["cold-storage", "ambient-storage", "delivery-vehicle"]) {
-    for (const [value, label] of [["", "확인 안 함"], ["owned", "보유"], ["leased", "임차"], ["none", "없음"]]) {
-      byId(id).add(new Option(label, value));
-    }
-  }
-  for (const region of meta.regions) byId("region").add(new Option(region, region));
-  for (const [target, values] of [["certificates", meta.certificates], ["prepared-documents", meta.documents]]) {
-    for (const value of values) {
-    const label = document.createElement("label");
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.value = value;
-    label.append(input, " " + value);
-    byId(target).append(label);
-    }
-  }
-}
 showCompany();
-prepareProfile().catch((error) => { byId("company-open").disabled = true; console.warn(error.message); });
 loadNotices();
 
 

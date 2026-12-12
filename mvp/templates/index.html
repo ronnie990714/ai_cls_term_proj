@@ -16,7 +16,13 @@
 <div class="queue-head"><h2 id="list-heading">공고 목록</h2><span id="count" aria-live="polite"></span>
 <form id="search"><label class="sr" for="query">공고명, 기관, 공고번호</label><input id="query" maxlength="100" type="search" placeholder="공고명, 기관, 공고번호"><button type="submit">검색</button></form>
 <label class="sr" for="source">출처</label><select id="source"><option value="">모든 출처</option><option value="g2b">나라장터</option><option value="eat">학교급식</option></select>
+<label class="notice-match-control"><input type="checkbox" id="notice-matches" aria-describedby="notice-match-help"> 내 조건에 맞는 공고만</label>
+<div id="notice-match-options" hidden>
+<label class="notice-match-control"><input type="checkbox" id="notice-pending" aria-describedby="notice-match-help"> 추가 확인 필요 공고도 보기</label>
+<p class="caption" id="notice-match-help">기본 목록에는 충족이 확인된 공고만 표시합니다. 추가 확인을 켜면 일부 자격이 일치하고 미충족 항목이 없는 공고를 함께 볼 수 있습니다.</p>
 </div>
+</div>
+<p class="notice-match-result caption" id="notice-match-result" aria-live="polite" hidden></p>
 <div id="notices" aria-label="검색 결과"></div>
 <div class="pagination"><button class="secondary" id="previous">이전</button><span id="page-label"></span><button class="secondary" id="next">다음</button></div>
 </section>
@@ -31,7 +37,7 @@
 <fieldset><legend>투찰 사업장</legend>
 <label for="bid-site-name">사업장명</label><input id="bid-site-name" maxlength="100" placeholder="예: 부산 물류센터">
 <div class="profile-fields">
-<label>시·도<select id="region"><option value="">선택 안 함</option></select></label>
+<label>시·도<select id="region"><option value="">선택 안 함</option>$region_options</select></label>
 <label>시·군·구<input id="locality" maxlength="40" placeholder="예: 해운대구"></label>
 <label>사업장 구분<select id="office"><option value="">확인 안 함</option><option value="main">본점</option><option value="branch">지점</option></select></label>
 </div></fieldset>
@@ -45,14 +51,14 @@
 </fieldset>
 <fieldset><legend>창고·배송 시설</legend>
 <div class="profile-fields">
-<label>냉장·냉동 창고<select id="cold-storage"></select></label>
-<label>상온 창고<select id="ambient-storage"></select></label>
-<label>배송차량<select id="delivery-vehicle"></select></label>
+<label>냉장·냉동 창고<select id="cold-storage">$availability_options</select></label>
+<label>상온 창고<select id="ambient-storage">$availability_options</select></label>
+<label>배송차량<select id="delivery-vehicle">$availability_options</select></label>
 <label>배송차량 유형<select id="vehicle-temperature"><option value="">확인 안 함</option><option value="cold">냉장·냉동 차량 있음</option><option value="ambient">상온 차량만 있음</option></select></label>
 </div></fieldset>
 <details><summary>기타 증빙 및 준비 서류</summary>
-<fieldset><legend>기타 보유 증빙</legend><div id="certificates"></div><label class="confirm"><input type="checkbox" id="confirmed"> 기존 보유 증빙 목록을 모두 확인했습니다.</label></fieldset>
-<fieldset><legend>준비한 제출서류</legend><div id="prepared-documents"></div><label class="confirm"><input type="checkbox" id="documents-confirmed"> 준비한 서류 목록을 모두 확인했습니다.</label></fieldset>
+<fieldset><legend>기타 보유 증빙</legend><div id="certificates">$certificate_options</div><label class="confirm"><input type="checkbox" id="confirmed"> 기존 보유 증빙 목록을 모두 확인했습니다.</label></fieldset>
+<fieldset><legend>준비한 제출서류</legend><div id="prepared-documents">$document_options</div><label class="confirm"><input type="checkbox" id="documents-confirmed"> 준비한 서류 목록을 모두 확인했습니다.</label></fieldset>
 </details>
 <p class="muted" id="profile-error" role="alert" hidden></p>
 <button type="submit">저장 후 재검토</button>
@@ -66,7 +72,7 @@
 </template>
 <template id="haccp-entry-template">
 <div class="profile-entry"><div class="profile-fields">
-<label>품목 분류<select data-field="category"><option value="">미분류</option></select></label>
+<label>품목 분류<select data-field="category"><option value="">미분류</option>$haccp_options</select></label>
 <label>적용 품목<input data-field="product" maxlength="100" required placeholder="예: 냉동 수산물"></label>
 <label>인증 주체<select data-field="holder"><option value="own">자사</option><option value="supplier">공급업체</option></select></label>
 <label>유효 시작일<input data-field="valid_from" type="date"></label>

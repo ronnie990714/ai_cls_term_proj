@@ -2,16 +2,19 @@
 import json
 import os
 import re
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from html import escape
 from pathlib import Path
+from string import Template
 from typing import Literal
 from statistics import median, quantiles
 from zoneinfo import ZoneInfo
 
 import pymysql
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
@@ -50,20 +53,31 @@ CERTIFICATES += ("축산물HACCP", "수산물HACCP", "가금류HACCP", "김치HA
 
 
 def eat_region_check(evidence, company):
-    entries = []
+    region = REGION_ALIASES.get(re.sub(r"\s+", "", company.region))
+    if not region:
+        return "확인 필요", "투찰 사업장의 시·도를 입력하면 허용 지역과 대조합니다."
+
+    allowed = set()
+    unrecognized = False
     for part in evidence.split(","):
         entry = EAT_REGION.fullmatch(re.sub(r"\s+", "", part))
         if not entry or entry[1] not in REGION_ALIASES:
-            return "확인 필요", "시·도와 시·군·구 제한을 공고 원문에서 확인하세요."
-        entries.append((REGION_ALIASES[entry[1]], entry[2]))
-    if company.region not in REGIONS:
-        return "확인 필요", "업체 소재지를 입력하면 허용 지역과 대조합니다."
-    allowed = {locality for region, locality in entries if region == company.region}
+            unrecognized = True
+            continue
+        if REGION_ALIASES[entry[1]] == region:
+            allowed.add(entry[2])
+
+    # The listed areas are alternatives. An explicit match is sufficient even
+    # if a different entry uses a regional grouping we cannot resolve.
+    if "전체" in allowed:
+        return "충족", f"공고의 허용 지역이 {region} 전체입니다."
     locality = re.sub(r"\s+", "", company.locality)
-    if not allowed:
-        return "미충족", f"입력한 소재지 {company.region}가 허용 목록에 없습니다."
-    if "전체" in allowed or locality in allowed:
+    if locality and locality in allowed:
         return "충족", "투찰 사업장 소재지가 공고의 허용 지역에 포함됩니다."
+    if unrecognized:
+        return "확인 필요", "일부 지역 표기를 확인할 수 없습니다. 공고 원문에서 허용 지역을 확인하세요."
+    if not allowed:
+        return "미충족", f"입력한 소재지 {region}가 허용 목록에 없습니다."
     return "확인 필요", "공고에 표시된 시·군·구 단위와 입력 주소를 대조하세요."
 
 
@@ -97,6 +111,7 @@ class HaccpCertificate(BaseModel):
 
 
 Availability = Literal["", "owned", "leased", "none"]
+AVAILABILITY_LABELS = (("", "확인 안 함"), ("owned", "보유"), ("leased", "임차"), ("none", "없음"))
 
 
 class Company(BaseModel):
@@ -180,7 +195,8 @@ def evaluation(notice, raw, company):
         elif notice["source"] == "eat" and key == "limitConditionNm":
             state, note = "공고 정보", "원천 API에 표시된 경쟁 방식입니다."
         elif notice["source"] == "eat" and key == "qlfcLmtItmCd":
-            conditions = [part.strip() for part in evidence.split(",")]
+            conditions = [part.strip() for part in evidence.split(",")
+                          if part.strip() and re.sub(r"\s+", "", part) not in ("선택안함", "제한없음")]
             haccp = next((part for part in conditions if checklist.HACCP_CLAUSE.fullmatch(part)), None)
             if haccp:
                 state, note, _, _ = checklist.match_haccp(
@@ -190,6 +206,9 @@ def evaluation(notice, raw, company):
             if not conditions:
                 continue
             evidence = ", ".join(conditions)
+            if re.fullmatch(r"수요기관별\s*1개\s*식품군에만\s*입찰\s*가능[.]?", evidence):
+                label = "수요기관별 식품군 중복 입찰"
+                note = "같은 수요기관의 다른 식품군에 이미 투찰했는지 확인하세요."
         elif notice["source"] == "eat" and key == "certKndCd":
             continue  # The product is part of the HACCP requirement.
         elif region and company.region in REGIONS:
@@ -204,28 +223,43 @@ def evaluation(notice, raw, company):
     return checks
 
 
-def qualification_summary(checks, document_checks, evidence, notice_url):
-    checks_by_rule = {row["structure"]["rule"] for row in document_checks if row["type"] == "eligibility"}
-    document_issues = []
-    seen = set()
+def candidate_api_checks(checks, document_checks):
+    rules = {row["structure"]["rule"] for row in document_checks if row["type"] == "eligibility"}
+    covered = {"haccp": "certificate", "lmtCndtnCdDtl": "region"}
+    return (check for check in checks
+            if check["state"] == "미충족" or covered.get(check["field"]) not in rules)
+
+
+def match_document_conditions(notice, raw, company, items):
+    closes = notice["bid_closes_at"]
+    reference_date = closes.date() if closes else None
+    return [checklist.match_clause(item, company, eat_region_check, raw, reference_date) for item in items]
+
+
+def qualification_result(checks, document_checks, evidence):
+    states = {row["status"] for row in document_checks if row["type"] == "eligibility"}
+    states.update(check["state"] for check in candidate_api_checks(checks, document_checks))
     missing_evidence = not evidence or evidence["truncated"] or bool(evidence["skipped"]) or not any(
         row["type"] == "eligibility" for row in document_checks)
-    states = []
+    has_match = "충족" in states
+    overall = ("미충족 항목 있음" if "미충족" in states else
+               "추가 확인 필요" if missing_evidence or "확인 필요" in states or not has_match else
+               "확인한 조건 충족")
+    return overall, has_match, missing_evidence
+
+
+def qualification_summary(checks, document_checks, evidence, notice_url):
+    overall, _, missing_evidence = qualification_result(checks, document_checks, evidence)
+    document_issues = []
+    seen = set()
     for row in document_checks:
-        if row["type"] == "eligibility":
-            states.append(row["status"])
         if row["status"] not in ("미충족", "미준비", "확인 필요"):
             continue
         key = (row["type"], row["status"], re.sub(r"\s+", "", row["quote"]))
         if key not in seen:
             seen.add(key)
             document_issues.append(row)
-    for check in checks:
-        if check["field"] == "haccp" and "certificate" in checks_by_rule:
-            continue
-        if check["field"] == "lmtCndtnCdDtl" and "region" in checks_by_rule:
-            continue
-        states.append(check["state"])
+    for check in candidate_api_checks(checks, document_checks):
         if check["state"] in ("미충족", "확인 필요"):
             document_issues.append({"type":"eligibility", "status":check["state"],
                                     "structure":{"label":check["label"]}, "explanation":check["note"],
@@ -235,9 +269,6 @@ def qualification_summary(checks, document_checks, evidence, notice_url):
                                 "structure":{"label":"공고문 확인"},
                                 "explanation":"수집된 원문에서 일부 참가자격을 확인할 수 없습니다.",
                                 "url":notice_url})
-    overall = ("미충족 항목 있음" if "미충족" in states else
-               "추가 확인 필요" if missing_evidence or "확인 필요" in states or "충족" not in states else
-               "확인한 조건 충족")
     return overall, sorted(document_issues, key=lambda item: item["status"] == "확인 필요")
 
 
@@ -340,10 +371,7 @@ def review(notice_id, company):
     raw = raw_fields(notice["source"], notice.pop("payload"))
     checks = evaluation(notice, raw, company)
     evidence = read_evidence(notice_id, notice.pop("raw_id"))
-    closes = notice["bid_closes_at"]
-    reference_date = closes.date() if closes else None
-    document_checks = [checklist.match_clause(item, company, eat_region_check, raw, reference_date)
-                       for item in (evidence["items"] if evidence else [])]
+    document_checks = match_document_conditions(notice, raw, company, evidence["items"] if evidence else [])
     overall, issues = qualification_summary(checks, document_checks, evidence, notice["notice_url"])
     forecast = estimate(notice, raw)
     forecast["ml"] = live_forecast(rows, notice, forecast["cutoff"])
@@ -351,14 +379,37 @@ def review(notice_id, company):
                 evidence=evidence, document_checklist=document_checks, issues=issues)
 
 
-@app.get("/", include_in_schema=False)
+def html_options(values):
+    return "".join(f'<option value="{escape(value)}">{escape(label)}</option>' for value, label in values)
+
+
+def html_checkboxes(values):
+    return "".join(f'<label><input type="checkbox" value="{escape(value)}"> {escape(value)}</label>'
+                   for value in values)
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
 def index():
-    return FileResponse(ROOT / "mvp/static/index.html")
+    template = Template((ROOT / "mvp/templates/index.html").read_text(encoding="utf-8"))
+    return template.substitute(
+        region_options=html_options((region, region) for region in REGIONS),
+        availability_options=html_options(AVAILABILITY_LABELS),
+        haccp_options=html_options((category, category) for category in checklist.HACCP_PRODUCTS),
+        certificate_options=html_checkboxes(CERTIFICATES),
+        document_options=html_checkboxes(checklist.DOCUMENTS),
+    )
 
 
-@app.get("/api/notices")
-def notices(q: str = Query("", max_length=100), source: str = Query("", pattern="^(g2b|eat)?$"),
-            page: int = Query(1, ge=1, le=10000)):
+NOTICE_FIELDS = """
+    SELECT n.id,n.source,n.title,n.source_notice_no,n.source_notice_order,n.announcing_org_name,
+           n.demand_org_name,n.bid_closes_at,n.source_status,n.base_price,n.estimated_price
+"""
+NOTICE_RELATION = " FROM bid_food_notice f JOIN bid_notice n ON n.id=f.notice_id"
+NOTICE_ORDER = " ORDER BY n.published_at DESC,n.id DESC"
+NOTICE_PAGE_SIZE = 15
+
+
+def notice_filter(q, source):
     terms, params = [], []
     if source:
         terms.append("n.source=%s")
@@ -366,15 +417,74 @@ def notices(q: str = Query("", max_length=100), source: str = Query("", pattern=
     if q.strip():
         terms.append("LOCATE(%s, CONCAT_WS(' ',n.title,n.announcing_org_name,n.demand_org_name,n.source_notice_no))>0")
         params.append(q.strip())
-    where = " WHERE " + " AND ".join(terms) if terms else ""
-    relation = " FROM bid_food_notice f JOIN bid_notice n ON n.id=f.notice_id"
-    count = rows("SELECT COUNT(*) AS total" + relation + where, params)[0]["total"]
-    data = rows("""
-        SELECT n.id,n.source,n.title,n.source_notice_no,n.source_notice_order,n.announcing_org_name,
-               n.demand_org_name,n.bid_closes_at,n.source_status,n.base_price,n.estimated_price
-    """ + relation + where + " ORDER BY n.published_at DESC,n.id DESC LIMIT 15 OFFSET %s",
-        [*params, (page-1)*15])
-    return {"total": count, "items": data, "page_size": 15}
+    return (" WHERE " + " AND ".join(terms) if terms else ""), params
+
+
+@app.get("/api/notices")
+def notices(q: str = Query("", max_length=100), source: str = Query("", pattern="^(g2b|eat)?$"),
+            page: int = Query(1, ge=1, le=10000)):
+    where, params = notice_filter(q, source)
+    count = rows("SELECT COUNT(*) AS total" + NOTICE_RELATION + where, params)[0]["total"]
+    data = rows(NOTICE_FIELDS + NOTICE_RELATION + where + NOTICE_ORDER + " LIMIT %s OFFSET %s",
+                [*params, NOTICE_PAGE_SIZE, (page-1)*NOTICE_PAGE_SIZE])
+    return {"total": count, "items": data, "page_size": NOTICE_PAGE_SIZE}
+
+
+@app.post("/api/notices/matches")
+def matching_notices(company: Company, q: str = Query("", max_length=100),
+                     source: str = Query("", pattern="^(g2b|eat)?$"), page: int = Query(1, ge=1, le=10000),
+                     include_pending: bool = False):
+    where, params = notice_filter(q, source)
+    notices = rows(NOTICE_FIELDS + ", raw.payload, e.id AS evidence_id, e.truncated, e.skipped_json "
+                  + NOTICE_RELATION + """
+        LEFT JOIN bid_notice_raw raw ON raw.id=(
+            SELECT r.id FROM bid_notice_raw r WHERE r.notice_id=n.id
+            ORDER BY r.fetched_at DESC,r.id DESC LIMIT 1
+        )
+        LEFT JOIN bid_document_extract e ON e.id=(
+            SELECT d.id FROM bid_document_extract d
+            WHERE d.notice_id=n.id AND d.notice_raw_id=raw.id AND d.parser_version=%s
+            ORDER BY d.id DESC LIMIT 1
+        )
+    """ + where + NOTICE_ORDER, [stored_evidence.PARSER_VERSION, *params])
+    evidence_ids = [n["evidence_id"] for n in notices if n["evidence_id"] is not None]
+    items = defaultdict(list)
+    if evidence_ids:
+        placeholders = ",".join(["%s"] * len(evidence_ids))
+        for item in rows("""
+            SELECT extract_id,kind AS type,clause_label AS section,quotation AS quote,structured_json
+            FROM bid_document_requirement
+            WHERE kind='eligibility' AND extract_id IN (""" + placeholders + ") ORDER BY extract_id,sequence_no",
+            evidence_ids):
+            extract_id = item.pop("extract_id")
+            item["structure"] = json.loads(item.pop("structured_json") or "null")
+            items[extract_id].append(item)
+
+    matched = []
+    pending_count = 0
+    for notice in notices:
+        raw = raw_fields(notice["source"], notice.pop("payload"))
+        extract = notice.pop("evidence_id")
+        truncated, skipped = notice.pop("truncated"), notice.pop("skipped_json")
+        checks = evaluation(notice, raw, company)
+        document_checks = match_document_conditions(notice, raw, company, items.get(extract, ()))
+        evidence = {"truncated": truncated, "skipped": json.loads(skipped)} if extract is not None else None
+        overall, has_match, _ = qualification_result(checks, document_checks, evidence)
+        pending = overall == "추가 확인 필요" and has_match
+        if pending:
+            pending_count += 1
+        if overall == "확인한 조건 충족" or (include_pending and pending):
+            notice["qualification_status"] = overall
+            if pending:
+                _, issues = qualification_summary(checks, document_checks, evidence, None)
+                notice["pending_reasons"] = list(dict.fromkeys(
+                    issue["structure"]["label"] for issue in issues if issue["status"] == "확인 필요"))
+            matched.append(notice)
+
+    start = (page-1)*NOTICE_PAGE_SIZE
+    return {"total": len(matched), "items": matched[start:start+NOTICE_PAGE_SIZE], "page_size": NOTICE_PAGE_SIZE,
+            "excluded_pending": 0 if include_pending else pending_count,
+            "included_pending": pending_count if include_pending else 0}
 
 
 @app.get("/api/meta")
