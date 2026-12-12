@@ -7,7 +7,11 @@ const number = new Intl.NumberFormat("ko-KR");
 const money = (amount) => amount == null ? "미확인" : number.format(amount) + "원";
 const dateTime = (date) => date ? escape(date.replace("T", " ").slice(0, 16)) : "미확인";
 const sources = {g2b: "나라장터", eat: "학교급식"};
-let company = {name: "", region: "", locality: "", certificates: [], credentials_confirmed: false};
+let company = {name: "", bid_site_name: "", region: "", locality: "", office: "",
+  licenses: [], license_inventory_confirmed: false, haccp: [], haccp_inventory_confirmed: false,
+  cold_storage: "", ambient_storage: "", delivery_vehicle: "", vehicle_temperature: "",
+  certificates: [], credentials_confirmed: false, prepared_documents: [], documents_confirmed: false};
+let haccpCategories = [];
 try {
   const stored = JSON.parse(localStorage.getItem("bid-company") || "null");
   if (stored && Array.isArray(stored.certificates)) company = {...company, ...stored};
@@ -31,7 +35,7 @@ function post() {
 }
 
 function showCompany() {
-  byId("company-label").textContent = [company.name, company.region, company.locality].filter(Boolean).join(" · ") || "업체 정보 미입력";
+  byId("company-label").textContent = [company.name, company.bid_site_name, company.region, company.locality].filter(Boolean).join(" · ") || "업체 정보 미입력";
 }
 
 function badge(source) {
@@ -80,13 +84,25 @@ function metric(label, value, caption = "") {
     '</strong><span>' + escape(caption) + '</span></div>';
 }
 
+function showMLForecast(models = {}) {
+  const comparisons = {improved: "기준선보다 오차 감소", worse: "기준선보다 오차 증가", tied: "기준선과 같은 오차"};
+  const caption = (model) => (model.evaluation_samples > 0 && model.evaluation_samples < 5 ? "비교 표본 부족" :
+    comparisons[model.comparison] || "기준선 비교 표본 없음") +
+    (model.evaluation_samples ? " · " + model.evaluation_samples + "건" : "");
+  const count = models.participants, price = models.award_amount;
+  const estimates = [
+    count && metric("ML 예상 참여업체 수", number.format(count.value) + "곳", caption(count)),
+    price && metric("ML 예상 낙찰가", money(price.value) + (price.unit ? "/" + price.unit : ""), caption(price)),
+  ].filter(Boolean);
+  return estimates.length ? '<h4>ML 비교 예측</h4><div class="metrics">' + estimates.join("") + '</div>' : "";
+}
+
 function showReview(review) {
   const n = review.notice, f = review.forecast, url = safeUrl(n.notice_url);
   const now = new Date();
   const closed = n.bid_closes_at && new Date(n.bid_closes_at + "+09:00") < now;
   const range = f.center == null ? "산출 보류" : money(f.lower) + " ~ " + money(f.upper) + (f.price_unit ? "/" + f.price_unit : "");
   const reportUrl = "/api/notices/" + n.id + "/report";
-  const stateClass = (state) => state.startsWith("미충족") ? " fail" : state === "충족" ? " pass" : "";
   byId("detail").innerHTML =
     '<div class="detail-head">' + badge(n.source) +
     (closed ? '<span class="state">마감된 공고</span>' : '') +
@@ -96,26 +112,22 @@ function showReview(review) {
     '<button id="download-report">검토 보고서 다운로드</button>' +
     (url ? '<a href="' + escape(url) + '" target="_blank" rel="noopener noreferrer">공고 원문 ↗</a>' :
       '<span class="muted">원문 링크 미수집</span>') + '<span id="report-status" aria-live="polite"></span></div></div>' +
-    '<div class="section"><h3>참가자격 및 제출 서류 <span class="state' + stateClass(review.overall) +
-    '">' + escape(review.overall) + '</span></h3>' + review.checks.map((check) =>
-      '<div class="check"><div class="check-top"><strong>' + escape(check.label) + '</strong><span class="state' +
-      stateClass(check.state) + '">' + escape(check.state) + '</span></div>' +
-      (check.evidence ? '<p>' + escape(check.evidence) + '</p>' : '') +
-      '<p class="muted">' + escape(check.note) + '</p></div>').join("") + '</div>' +
-    '<div class="section document-section"><h3>저장된 공고문 근거</h3><p class="caption">' +
-    (n.source === "eat" ? '학교급식 공고문을 등록할 때는 공고번호가 일치하는 파일을 첨부하세요.' : '수집된 근거를 표시합니다. 미수집 공고의 공식 첨부를 등록할 수 있습니다.') +
-    '</p><div class="document-actions"><label class="sr" for="document-file">공고문 파일</label>' +
-    '<input type="file" id="document-file" accept=".hwp,.hwpx,.pdf,.docx,.txt">' +
-    '<button id="analyze-document">근거 수집·저장</button></div><div id="document-result" aria-live="polite"></div></div>' +
+    showQualification(review) +
+    '<div class="section"><h3>제출서류 준비</h3>' +
+    showIssueGroups(review.issues.filter((item) => item.type === "documents"), "미준비") +
+    (review.document_checklist.some((item) => item.type === "documents") ? '' :
+      '<p class="caption">저장된 제출서류 조항이 없습니다.</p>') + '</div>' +
     '<div class="section"><h3>투찰가와 경쟁도</h3><div class="metrics">' +
     metric("투찰가 참고 범위", range, "과거 가격 표본 " + f.price_samples + "건") +
     metric(f.reference_label, money(f.reference_amount), f.price_basis_evidence) +
     metric("예상 경쟁도", f.competition || "산출 보류", f.competitors == null ?
       "과거 표본 " + f.competition_samples + "건" : "참가·투찰 수 중앙값 " + f.competitors + "건") +
     '</div><p class="caption">' + escape(f.message) + '</p><p class="caption">비교 기준 ' +
-    dateTime(f.cutoff) + ' (' + escape(f.cutoff_basis) + ', 한국시간) · 과거 결과 시점 '+ escape(f.availability_basis) +'</p></div>';
-  if (review.evidence) byId("document-result").innerHTML = showDocumentAnalysis(review.evidence);
-  else byId("document-result").textContent = "아직 저장된 공고문 근거가 없습니다.";
+    dateTime(f.cutoff) + ' (' + escape(f.cutoff_basis) + ', 한국시간) · 과거 결과 시점 '+ escape(f.availability_basis) + '</p>' + showMLForecast(f.ml) + '</div>' +
+    '<details class="section document-section"><summary>공고문 파일 관리</summary><div class="document-actions">' +
+    '<label class="sr" for="document-file">공고문 파일</label><input type="file" id="document-file" accept=".hwp,.hwpx,.pdf,.docx,.txt">' +
+    '<button id="analyze-document">근거 수집·저장</button></div><div id="document-result" aria-live="polite"></div>' +
+    showFiles(review.evidence?.files || []) + '</details>';
   connectDocumentAnalysis(n);
   byId("download-report").addEventListener("click", async () => {
     try {
@@ -158,37 +170,107 @@ byId("search").addEventListener("submit", (event) => {
 byId("source").addEventListener("change", () => { page = 1; loadNotices(); });
 byId("previous").addEventListener("click", () => { if (page > 1) { page--; loadNotices(); } });
 byId("next").addEventListener("click", () => { if (page < pages) { page++; loadNotices(); } });
-byId("company-open").addEventListener("click", () => {
-  byId("company-name").value = company.name;
-  byId("region").value = company.region;
-  byId("locality").value = company.locality;
-  byId("confirmed").checked = company.credentials_confirmed;
-  for (const input of byId("certificates").querySelectorAll("input")) {
-    input.checked = company.certificates.includes(input.value);
+const profileFields = {
+  "company-name": "name", "bid-site-name": "bid_site_name", region: "region", locality: "locality", office: "office",
+  "cold-storage": "cold_storage", "ambient-storage": "ambient_storage", "delivery-vehicle": "delivery_vehicle",
+  "vehicle-temperature": "vehicle_temperature", confirmed: "credentials_confirmed",
+  "licenses-confirmed": "license_inventory_confirmed", "haccp-confirmed": "haccp_inventory_confirmed",
+  "documents-confirmed": "documents_confirmed",
+};
+const profileEntries = {license: "licenses", haccp: "haccp"};
+
+function addProfileEntry(kind, values = {}) {
+  const container = byId(kind + "-entries");
+  if (container.children.length >= 20) {
+    showProfileError("항목은 최대 20개까지 등록할 수 있습니다.");
+    return;
   }
+  showProfileError("");
+  const entry = byId(kind + "-entry-template").content.firstElementChild.cloneNode(true);
+  const category = entry.querySelector('[data-field="category"]');
+  if (category) for (const value of haccpCategories) category.add(new Option(value, value));
+  for (const input of entry.querySelectorAll("[data-field]")) {
+    if (values[input.dataset.field] != null) input.value = values[input.dataset.field];
+  }
+  entry.querySelector("[data-remove]").addEventListener("click", () => entry.remove());
+  container.append(entry);
+  return entry;
+}
+
+function showProfileError(message) {
+  const box = byId("profile-error");
+  box.textContent = message;
+  box.hidden = !message;
+}
+
+for (const kind of Object.keys(profileEntries)) {
+  byId("add-" + kind).addEventListener("click", () => addProfileEntry(kind)?.querySelector("input, select")?.focus());
+}
+byId("company-open").addEventListener("click", () => {
+  for (const [id, key] of Object.entries(profileFields)) {
+    const input = byId(id);
+    if (input.type === "checkbox") input.checked = company[key];
+    else input.value = company[key];
+  }
+  for (const [kind, key] of Object.entries(profileEntries)) {
+    byId(kind + "-entries").replaceChildren();
+    for (const entry of company[key]) addProfileEntry(kind, entry);
+  }
+  for (const [id, key] of [["certificates", "certificates"], ["prepared-documents", "prepared_documents"]]) {
+    for (const input of byId(id).querySelectorAll("input")) input.checked = company[key].includes(input.value);
+  }
+  showProfileError("");
   byId("company").showModal();
 });
 byId("company-close").addEventListener("click", () => byId("company").close());
 byId("company-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  company = {name: byId("company-name").value.trim(), region: byId("region").value, locality: byId("locality").value.trim(),
-    certificates: [...byId("certificates").querySelectorAll("input:checked")].map((input) => input.value),
-    credentials_confirmed: byId("confirmed").checked};
-  localStorage.setItem("bid-company", JSON.stringify(company));
+  const updated = {};
+  for (const [id, key] of Object.entries(profileFields)) {
+    const input = byId(id);
+    updated[key] = input.type === "checkbox" ? input.checked : input.value.trim();
+  }
+  for (const [kind, key] of Object.entries(profileEntries)) {
+    updated[key] = [...byId(kind + "-entries").children].map((row) => Object.fromEntries(
+      [...row.querySelectorAll("[data-field]")].map((input) =>
+        [input.dataset.field, input.value.trim() || (input.dataset.field === "valid_from" ? null : "")])
+    ));
+  }
+  if (updated.licenses.some((entry) => !entry.name && !entry.code)) {
+    showProfileError("등록 업종명 또는 코드를 입력하세요.");
+    return;
+  }
+  if (updated.haccp.some((entry) => !entry.product || (entry.valid_from && entry.valid_from > entry.valid_until))) {
+    showProfileError("HACCP 적용 품목과 인증 유효기간을 확인하세요.");
+    return;
+  }
+  if (updated.delivery_vehicle === "" || updated.delivery_vehicle === "none") updated.vehicle_temperature = "";
+  updated.certificates = [...byId("certificates").querySelectorAll("input:checked")].map((input) => input.value);
+  updated.prepared_documents = [...byId("prepared-documents").querySelectorAll("input:checked")].map((input) => input.value);
+  localStorage.setItem("bid-company", JSON.stringify(updated));
+  company = updated;
   showCompany();
   byId("company").close();
   if (active !== null) selectNotice(active);
 });
 async function prepareProfile() {
   const meta = await (await api("/api/meta")).json();
+  haccpCategories = meta.haccp_categories;
+  for (const id of ["cold-storage", "ambient-storage", "delivery-vehicle"]) {
+    for (const [value, label] of [["", "확인 안 함"], ["owned", "보유"], ["leased", "임차"], ["none", "없음"]]) {
+      byId(id).add(new Option(label, value));
+    }
+  }
   for (const region of meta.regions) byId("region").add(new Option(region, region));
-  for (const value of meta.certificates) {
+  for (const [target, values] of [["certificates", meta.certificates], ["prepared-documents", meta.documents]]) {
+    for (const value of values) {
     const label = document.createElement("label");
     const input = document.createElement("input");
     input.type = "checkbox";
     input.value = value;
     label.append(input, " " + value);
-    byId("certificates").append(label);
+    byId(target).append(label);
+    }
   }
 }
 showCompany();
@@ -196,23 +278,42 @@ prepareProfile().catch((error) => { byId("company-open").disabled = true; consol
 loadNotices();
 
 
-function showDocumentAnalysis(result) {
-  const groups = {eligibility: "참가자격", documents: "필수 제출서류"};
-  const title = "수집 단계에서 저장한 근거 · " + dateTime(result.extracted_at);
-  return '<p class="caption">' + escape(title) +
-    (result.message ? ' · ' + escape(result.message) : '') + '</p>' +
-    (result.truncated ? '<p class="caption">분석 분량 제한으로 일부 원문이 포함되지 않았습니다.</p>' : '') +
-    (result.skipped.length ? '<p class="caption">읽지 못한 첨부 ' + escape(result.skipped.join(", ")) + '</p>' : '') +
-    Object.entries(groups).map(([type, header]) => {
-      const items = result.items.filter((item) => item.type === type);
-      return '<h4>' + escape(header) + '</h4>' + (items.length ? items.map((item) => {
+function showQualification(review) {
+  const issues = review.issues.filter((item) => item.type === "eligibility");
+  const state = review.overall;
+  const tone = state === "미충족 항목 있음" ? " fail" : state === "확인한 조건 충족" ? " pass" : "";
+  return '<section class="section qualification"><h3>내 업체의 참가자격 <span class="state' + tone + '">' +
+    escape(state) + '</span></h3>' + showIssueGroups(issues, "미충족") + '</section>';
+}
+
+function showIssueGroups(items, failure) {
+  return [failure, "확인 필요"].map((state) => {
+    const group = items.filter((item) => item.status === state);
+    if (!group.length) return "";
+    const urgent = state === failure;
+    return '<details class="issue-group"' + (urgent ? ' open' : '') + '><summary>' +
+      escape(state) + " " + group.length + '건</summary>' + group.map((item) => {
+        const source = [item.file, item.location, item.section].filter(Boolean).join(" · ");
         const url = safeUrl(item.url);
-        const source = [item.file, item.location, item.section].filter(Boolean).map(escape).join(" · ");
-        return '<div class="doc-item"><blockquote>' + escape(item.quote) +
-          '</blockquote><small>' + (url ? '<a target="_blank" rel="noopener noreferrer" href="' + escape(url) +
-          '">' + source + '</a>' : source) + '</small></div>';
-      }).join("") : '<p class="muted">이 유형에서 확인된 근거 문구가 없습니다.</p>');
-    }).join("");
+        const details = [item.structure.stage, item.structure.timing].filter(Boolean);
+        return '<div class="doc-item"><strong>' + escape(item.structure.label) + '</strong>' +
+          (details.length ? '<p class="caption">' + escape(details.join(" · ")) + '</p>' : '') +
+          '<p>' + escape(item.explanation) + '</p>' +
+          (item.quote ? '<blockquote>' + escape(item.quote) + '</blockquote>' : '') +
+          (url ? '<small><a target="_blank" rel="noopener noreferrer" href="' + escape(url) + '">' +
+            escape(source || "공고 원문") + '</a></small>' : (source ? '<small>' + escape(source) + '</small>' : '')) +
+          '</div>';
+      }).join("") + '</details>';
+  }).join("");
+}
+
+function showFiles(files) {
+  const links = files.map((file) => {
+    const url = safeUrl(file.url);
+    return url ? '<li><a target="_blank" rel="noopener noreferrer" href="' + escape(url) + '">' +
+      escape(file.filename) + '</a></li>' : "";
+  }).filter(Boolean);
+  return links.length ? '<ul class="file-list">' + links.join("") + '</ul>' : '';
 }
 
 function connectDocumentAnalysis(notice) {
@@ -234,7 +335,8 @@ function connectDocumentAnalysis(notice) {
       const name = file ? "?filename=" + encodeURIComponent(file.name) : "";
       const response = await api("/api/notices/" + notice.id + "/document-evidence" + name,
         {method: "POST", body: file || undefined});
-      output.innerHTML = showDocumentAnalysis(await response.json());
+      await response.json();
+      if (active === notice.id) await selectNotice(notice.id);
     } catch (error) {
       output.textContent = error.message;
     } finally {

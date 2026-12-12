@@ -2,21 +2,23 @@
 import json
 import os
 import re
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 from statistics import median, quantiles
-from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
 
 import pymysql
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from mvp.price_basis import g2b_reference
-from mvp import notice_document, stored_evidence
+from mvp.forecast_data import LEGACY_HISTORY, published_result, raw_fields
+from mvp.forecast_model import live_forecast
+from mvp import checklist, notice_document, stored_evidence
 from starlette.concurrency import run_in_threadpool
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -61,16 +63,60 @@ def eat_region_check(evidence, company):
     if not allowed:
         return "미충족", f"입력한 소재지 {company.region}가 허용 목록에 없습니다."
     if "전체" in allowed or locality in allowed:
-        return "충족", "입력한 업체 소재지가 원천 API의 허용 목록에 있습니다."
+        return "충족", "투찰 사업장 소재지가 공고의 허용 지역에 포함됩니다."
     return "확인 필요", "공고에 표시된 시·군·구 단위와 입력 주소를 대조하세요."
+
+
+class BusinessLicense(BaseModel):
+    name: str = Field(default="", max_length=100)
+    code: str = Field(default="", max_length=30)
+
+    @model_validator(mode="after")
+    def require_name_or_code(self):
+        self.name, self.code = self.name.strip(), self.code.strip()
+        if not self.code and not self.name:
+            raise ValueError("등록 업종명 또는 업종코드를 입력하세요.")
+        return self
+
+
+class HaccpCertificate(BaseModel):
+    category: str = Field(default="", max_length=30)
+    product: str = Field(min_length=1, max_length=100)
+    holder: Literal["own", "supplier"] = "own"
+    valid_from: date | None = None
+    valid_until: date
+
+    @model_validator(mode="after")
+    def check_validity(self):
+        self.product = self.product.strip()
+        if not self.product:
+            raise ValueError("HACCP 적용 품목을 입력하세요.")
+        if self.valid_from and self.valid_from > self.valid_until:
+            raise ValueError("HACCP 유효 종료일은 시작일 이후여야 합니다.")
+        return self
+
+
+Availability = Literal["", "owned", "leased", "none"]
 
 
 class Company(BaseModel):
     name: str = Field(default="", max_length=100)
+    bid_site_name: str = Field(default="", max_length=100)
     region: str = Field(default="", max_length=30)
     locality: str = Field(default="", max_length=40)
+    office: Literal["", "main", "branch"] = ""
+    licenses: list[BusinessLicense] = Field(default_factory=list, max_length=20)
+    license_inventory_confirmed: bool = False
+    haccp: list[HaccpCertificate] = Field(default_factory=list, max_length=20)
+    haccp_inventory_confirmed: bool = False
+    cold_storage: Availability = ""
+    ambient_storage: Availability = ""
+    delivery_vehicle: Availability = ""
+    vehicle_temperature: Literal["", "cold", "ambient"] = ""
     certificates: list[str] = Field(default_factory=list, max_length=10)
     credentials_confirmed: bool = False
+    prepared_documents: list[str] = Field(default_factory=list, max_length=20)
+    documents_confirmed: bool = False
 
 
 def settings():
@@ -104,14 +150,6 @@ def rows(sql, params=()):
         raise HTTPException(503, "MariaDB 연결을 확인해 주세요.") from None
 
 
-def raw_fields(source, payload):
-    if not payload:
-        return {}
-    if source == "g2b":
-        return json.loads(payload)
-    return {child.tag: child.text for child in ET.fromstring(payload)}
-
-
 def evaluation(notice, raw, company):
     checks = []
     if notice["source"] == "g2b":
@@ -128,6 +166,8 @@ def evaluation(notice, raw, company):
             ("인증 종류", "certKndCd"),
             ("기타 자격 조건", "etcQlfcLmtCn"),
         ]
+    closes = notice.get("bid_closes_at")
+    reference_date = closes.date() if closes else None
     for label, key in fields:
         evidence = str(raw.get(key) or "").strip()
         if not evidence:
@@ -139,17 +179,19 @@ def evaluation(notice, raw, company):
             state, note = eat_region_check(evidence, company)
         elif notice["source"] == "eat" and key == "limitConditionNm":
             state, note = "공고 정보", "원천 API에 표시된 경쟁 방식입니다."
-        elif notice["source"] == "eat" and key == "qlfcLmtItmCd" and evidence == "HACCP인증업체로 참가자격 제한":
-            specific = raw.get("certKndCd")
-            required = specific if specific and specific != "선택안함" else "HACCP"
-            if company.credentials_confirmed and required in CERTIFICATES:
-                held = required in company.certificates
-                if required == "HACCP":
-                    held = any("HACCP" in proof for proof in company.certificates)
-                state = "충족" if held else "미충족"
-                note = f"입력한 보유 목록에서 {required} 증빙 대조"
-            else:
-                note = f"보유 증빙에 {required} 인증을 입력하고 증빙 목록을 확인하세요."
+        elif notice["source"] == "eat" and key == "qlfcLmtItmCd":
+            conditions = [part.strip() for part in evidence.split(",")]
+            haccp = next((part for part in conditions if checklist.HACCP_CLAUSE.fullmatch(part)), None)
+            if haccp:
+                state, note, _, _ = checklist.match_haccp(
+                    company, raw.get("certKndCd"), "또는" in haccp, reference_date)
+                checks.append(dict(label="HACCP 인증", field="haccp", evidence=haccp, state=state, note=note))
+                conditions.remove(haccp)
+            if not conditions:
+                continue
+            evidence = ", ".join(conditions)
+        elif notice["source"] == "eat" and key == "certKndCd":
+            continue  # The product is part of the HACCP requirement.
         elif region and company.region in REGIONS:
             state = "충족" if company.region == region[1] else "미충족"
             note = f"입력한 사업장 소재지 {company.region} 기준"
@@ -159,36 +201,52 @@ def evaluation(notice, raw, company):
         elif key in ("indstrytyLmtYn", "prdctClsfcLmtYn") and evidence == "N":
             state, note = "해당 제한 표시 없음", "API의 이 제한 항목이 N으로 표시됐습니다."
         checks.append(dict(label=label, field=key, evidence=evidence[:2000], state=state, note=note))
-    checks.append(dict(label="공고 원문 및 제출 서류", field=None, evidence=None,
-                       state="확인 필요", note="원문에서 업종 등록, 인허가, 지역 범위, 필수 제출 서류와 마감일을 확인하세요."))
-    overall = "미충족 항목 있음" if any(item["state"] == "미충족" for item in checks) else "추가 확인 필요"
-    return overall, checks
+    return checks
 
 
-def published_result(source, row):
-    raw = raw_fields(source, row["payload"])
-    # eaT's dmRegDt was the export date in the imported dataset.
-    value = raw.get("rgstDt" if source == "g2b" else "sucbdDt")
-    if not value:
-        return None
-    try:
-        stamp = datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-    # Treat date-only or midnight stamps conservatively as available the next day.
-    if source == "eat":
-        stamp = datetime.combine(stamp.date() + timedelta(days=1), time.min)
-    elif stamp.time() == time.min:
-        stamp += timedelta(days=1)
-    return max(stamp, row["opened_at"]) if row["opened_at"] else stamp
+def qualification_summary(checks, document_checks, evidence, notice_url):
+    checks_by_rule = {row["structure"]["rule"] for row in document_checks if row["type"] == "eligibility"}
+    document_issues = []
+    seen = set()
+    missing_evidence = not evidence or evidence["truncated"] or bool(evidence["skipped"]) or not any(
+        row["type"] == "eligibility" for row in document_checks)
+    states = []
+    for row in document_checks:
+        if row["type"] == "eligibility":
+            states.append(row["status"])
+        if row["status"] not in ("미충족", "미준비", "확인 필요"):
+            continue
+        key = (row["type"], row["status"], re.sub(r"\s+", "", row["quote"]))
+        if key not in seen:
+            seen.add(key)
+            document_issues.append(row)
+    for check in checks:
+        if check["field"] == "haccp" and "certificate" in checks_by_rule:
+            continue
+        if check["field"] == "lmtCndtnCdDtl" and "region" in checks_by_rule:
+            continue
+        states.append(check["state"])
+        if check["state"] in ("미충족", "확인 필요"):
+            document_issues.append({"type":"eligibility", "status":check["state"],
+                                    "structure":{"label":check["label"]}, "explanation":check["note"],
+                                    "quote":check["evidence"], "file":"공고 API", "url":notice_url})
+    if missing_evidence:
+        document_issues.append({"type":"eligibility", "status":"확인 필요",
+                                "structure":{"label":"공고문 확인"},
+                                "explanation":"수집된 원문에서 일부 참가자격을 확인할 수 없습니다.",
+                                "url":notice_url})
+    overall = ("미충족 항목 있음" if "미충족" in states else
+               "추가 확인 필요" if missing_evidence or "확인 필요" in states or "충족" not in states else
+               "확인한 조건 충족")
+    return overall, sorted(document_issues, key=lambda item: item["status"] == "확인 필요")
 
 
-def estimate(notice, notice_raw=None):
+def estimate(notice, notice_raw=None, *, historical_rows=None, as_of=None):
     source = notice["source"]
     price_field, label = PRICE[source]
     cutoff = notice["bid_closes_at"]
     cutoff_basis = "입찰 마감"
-    now = datetime.now(SEOUL).replace(tzinfo=None)
+    now = as_of if as_of is not None else datetime.now(SEOUL).replace(tzinfo=None)
     if cutoff and cutoff > now:
         cutoff, cutoff_basis = now, "조회 시각"
     basis = notice[price_field]
@@ -211,15 +269,14 @@ def estimate(notice, notice_raw=None):
         output["message"] = "입찰 마감 시각이 없어 당시 확인 가능했던 표본을 판별할 수 없습니다."
         return output
 
-    examples = rows("""
-        SELECT n.id,n.title,n.base_price,n.estimated_price,a.award_amount,a.participant_count,
-               (SELECT r.payload FROM bid_notice_raw r WHERE r.notice_id=n.id ORDER BY r.fetched_at DESC,r.id DESC LIMIT 1) AS notice_payload,
-               a.opened_at, a.payload, s.first_rank_amount, s.first_rank_status, s.submission_count
-        FROM bid_award a JOIN bid_notice n ON n.id=a.notice_id
-        LEFT JOIN bid_eat_submission_summary s ON s.notice_id=n.id
-        WHERE n.source=%s AND n.id<>%s AND a.opened_at<%s AND n.bid_closes_at<%s
-          AND (SELECT COUNT(*) FROM bid_award other WHERE other.notice_id=n.id)=1
-    """, (source, notice["id"], cutoff, cutoff))
+    if historical_rows is None:
+        historical_rows = rows(
+            LEGACY_HISTORY + " AND n.source=%s AND n.id<>%s AND a.opened_at<%s AND n.bid_closes_at<%s",
+            (source, notice["id"], cutoff, cutoff),
+        )
+    examples = (item for item in historical_rows if item["source"] == source and item["id"] != notice["id"]
+                and item["opened_at"] and item["opened_at"] < cutoff
+                and item["bid_closes_at"] and item["bid_closes_at"] < cutoff)
     comparable = []
     competitors = []
     competition_basis = notice[price_field]
@@ -281,9 +338,17 @@ def review(notice_id, company):
         raise HTTPException(404, "공고를 찾을 수 없습니다.")
     notice = result[0]
     raw = raw_fields(notice["source"], notice.pop("payload"))
-    overall, checks = evaluation(notice, raw, company)
-    return dict(notice=notice, overall=overall, checks=checks, forecast=estimate(notice, raw),
-                evidence=read_evidence(notice_id, notice.pop("raw_id")))
+    checks = evaluation(notice, raw, company)
+    evidence = read_evidence(notice_id, notice.pop("raw_id"))
+    closes = notice["bid_closes_at"]
+    reference_date = closes.date() if closes else None
+    document_checks = [checklist.match_clause(item, company, eat_region_check, raw, reference_date)
+                       for item in (evidence["items"] if evidence else [])]
+    overall, issues = qualification_summary(checks, document_checks, evidence, notice["notice_url"])
+    forecast = estimate(notice, raw)
+    forecast["ml"] = live_forecast(rows, notice, forecast["cutoff"])
+    return dict(notice=notice, overall=overall, checks=checks, forecast=forecast,
+                evidence=evidence, document_checklist=document_checks, issues=issues)
 
 
 @app.get("/", include_in_schema=False)
@@ -314,7 +379,8 @@ def notices(q: str = Query("", max_length=100), source: str = Query("", pattern=
 
 @app.get("/api/meta")
 def metadata():
-    return {"regions": REGIONS, "certificates": CERTIFICATES, "sources": SOURCE}
+    return {"regions": REGIONS, "certificates": CERTIFICATES, "sources": SOURCE, "documents": list(checklist.DOCUMENTS),
+            "haccp_categories": checklist.HACCP_PRODUCTS}
 
 
 @app.post("/api/notices/{notice_id}/review")
@@ -329,6 +395,7 @@ def report(notice_id: int, company: Company):
     lines = ["공공입찰 검토 보고서", n["title"],
              f"{SOURCE[n['source']]} | {n['source_notice_no']} {n['source_notice_order']}",
              "업체  " + (company.name.strip() or "미입력"),
+             "투찰 사업장  " + (company.bid_site_name or "미입력"),
              "업체 소재지  " + (" ".join(filter(None, (company.region, company.locality))) or "미입력"),
              "입찰 마감  " + str(n["bid_closes_at"] or "미확인"), "",
              "참가자격  " + result["overall"]]
@@ -336,11 +403,19 @@ def report(notice_id: int, company: Company):
         lines += [f"- {check['label']} · {check['state']}",
                   f"  {check['evidence'] or check['note']}"]
     evidence = result["evidence"]
-    lines += ["", "저장된 공고문 근거"]
+    lines += ["", "원문 근거 체크리스트"]
     if evidence and evidence["items"]:
-        for item in evidence["items"]:
+        for item in result["document_checklist"]:
             label = notice_document.LABELS[item["type"]]
-            lines.append(f"- {label} | {item['file']} | {item['location']} | {item['section']}")
+            lines.append(f"- {label} | {item['status']} | {item['structure']['stage']}")
+            if item["structure"].get("timing"):
+                lines.append(f"  제출 시점  {item['structure']['timing']}")
+            if item["structure"]["items"]:
+                lines.append("  요구 항목  " + ", ".join(item["structure"]["items"]))
+            if item["matched"]:
+                lines.append("  입력과 일치  " + ", ".join(item["matched"]))
+            lines.append(f"  {item['explanation']}")
+            lines.append(f"  {item['file']} | {item['location']} | {item['section']}")
             lines.append(f"  {item['quote']}")
             if item["url"]:
                 lines.append(f"  {item['url']}")
@@ -358,6 +433,13 @@ def report(notice_id: int, company: Company):
               f"경쟁도  {f['competition']} · 과거 참가/투찰 수 중앙값 {f['competitors']}건"
               if f["competitors"] is not None else "경쟁도  산출 보류",
               f"경쟁도 표본  {f['competition_samples']}건", f["message"]]
+    ml = f.get("ml", {})
+    if "participants" in ml:
+        lines.append(f"ML 예상 참여업체 수  {ml['participants']['value']}곳")
+    if "award_amount" in ml:
+        price = ml["award_amount"]
+        unit = f"/{price['unit']}" if price["unit"] else ""
+        lines.append(f"ML 예상 낙찰가  {price['value']:,}원{unit}")
     return "\n".join(lines) + "\n"
 
 
@@ -403,7 +485,7 @@ def read_evidence(notice_id, raw_id):
         raise HTTPException(503, "저장된 근거를 조회할 수 없습니다.") from None
 
 
-def store_notice_document(notice_id, upload=b"", filename="", force=False):
+def store_notice_document(notice_id, upload=b"", filename="", force=False, source_url=None):
     record = document_record(notice_id)
     if not record["raw_id"]:
         raise HTTPException(422, "원천 공고 레코드를 먼저 수집해 주세요.")
@@ -416,7 +498,8 @@ def store_notice_document(notice_id, upload=b"", filename="", force=False):
         raise HTTPException(422, "학교급식 API에는 첨부 링크가 없어 공고문 파일이 필요합니다.")
     raw = raw_fields(record["source"], record["payload"]) if record["source"] == "g2b" else {}
     try:
-        prepared = stored_evidence.prepare(raw, upload, Path(filename).name, record["source_notice_no"])
+        prepared = stored_evidence.prepare(raw, upload, Path(filename).name, record["source_notice_no"],
+                                           record["source"], source_url)
     except notice_document.DocumentError as exc:
         raise HTTPException(422, str(exc)) from None
     try:

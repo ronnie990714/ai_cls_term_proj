@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1344" height="1306" viewBox="0 0 1344 1306" role="img" aria-label="공공입찰 MariaDB ERD">
+<style>
+text{font-family:"Malgun Gothic","맑은 고딕",sans-serif;fill:#192B41}
+.title{font-size:36px;font-weight:700}.sub{font-size:17px;fill:#425870}
+.label{font-size:15px;font-weight:700}.physical,.field,.cardinality{font-family:Consolas,"Malgun Gothic",monospace}
+.physical{font-size:19px;font-weight:700}.field{font-size:14px}.key{font-weight:700}
+.cardinality{font-size:13px;font-weight:700;fill:#334B64}.foot{font-size:15px;fill:#425870}
+</style>
+<defs><marker id="arrow" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+<path d="M 1 1 L 8 5 L 1 9" fill="none" stroke="#667E97" stroke-width="1.4"/></marker></defs>
+<rect width="1344" height="1306" fill="#F6F9FC"/>
+<text class="title" x="50" y="63">공공입찰 MariaDB ERD</text>
+<text class="sub" x="50" y="100">bid 스키마 · 실행 DB 기준 · 11개 테이블</text>
+<rect x="829" y="76" width="11" height="11" rx="2" fill="#174B76"/>
+<text class="label" x="848" y="87">공고 수집</text>
+<rect x="971" y="76" width="11" height="11" rx="2" fill="#145747"/>
+<text class="label" x="990" y="87">식품 공고·결과</text>
+<rect x="1144" y="76" width="11" height="11" rx="2" fill="#514281"/>
+<text class="label" x="1163" y="87">공고문·근거</text>
+<path d="M 210 174 V 145 H 1082 V 174" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text class="cardinality" x="1098" y="165">0..N</text>
+<path d="M 830 280 H 918" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text class="cardinality" x="885" y="270">0..N</text>
+<path d="M 637 433 V 505" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text class="cardinality" x="653" y="493">0..1</text>
+<path d="M 830 395 H 867 V 535 H 918" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text class="cardinality" x="885" y="526">0..N</text>
+<path d="M 1105 385 V 481" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text class="cardinality" x="1122" y="470">0..N</text>
+<path d="M 141 385 V 674" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text class="cardinality" x="156" y="662">0..N</text>
+<path d="M 50 289 H 29 V 913 H 653 V 878" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text class="cardinality" x="663" y="903">0..N</text>
+<path d="M 454 551 H 271 V 674" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text class="cardinality" x="284" y="662">0..N</text>
+<path d="M 572 625 V 719" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text class="cardinality" x="585" y="707">0..1</text>
+<path d="M 1105 642 V 710" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text class="cardinality" x="1122" y="699">0..N</text>
+<path d="M 1105 877 V 938" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text class="cardinality" x="1122" y="927">0..N</text>
+<rect x="50" y="174" width="340" height="211" rx="12" fill="white" stroke="#C1CDDB" stroke-width="1.35"/>
+<path d="M 51 237 V 186 Q 51 175 62 175 H 378 Q 389 175 389 186 V 237 Z" fill="#EAF3FB"/>
+<path d="M 62 175 H 378" stroke="#174B76" stroke-width="3" stroke-linecap="round"/>
+<text class="label" x="66" y="199">수집 이력</text>
+<text class="physical" x="66" y="224">bid_ingest_run</text>
+<text class="field key" x="66" y="259">PK  id</text>
+<text class="field" x="66" y="280">source · operation</text>
+<text class="field" x="66" y="301">window_start · window_end</text>
+<text class="field" x="66" y="322">status · rows_written</text>
+<rect x="454" y="174" width="376" height="259" rx="12" fill="white" stroke="#C1CDDB" stroke-width="1.35"/>
+<path d="M 455 237 V 186 Q 455 175 466 175 H 818 Q 829 175 829 186 V 237 Z" fill="#EAF3FB"/>
+<path d="M 466 175 H 818" stroke="#174B76" stroke-width="3" stroke-linecap="round"/>
+<text class="label" x="470" y="199">입찰공고</text>
+<text class="physical" x="470" y="224">bid_notice</text>
+<text class="field key" x="470" y="259">PK  id</text>
+<text class="field" x="470" y="280">source · source_notice_no</text>
+<text class="field" x="470" y="301">source_notice_order</text>
+<text class="field" x="470" y="322">title · bid_closes_at</text>
+<text class="field" x="470" y="343">base_price · estimated_price</text>
+<text class="field" x="470" y="364">notice_url</text>
+<rect x="918" y="174" width="376" height="211" rx="12" fill="white" stroke="#C1CDDB" stroke-width="1.35"/>
+<path d="M 919 237 V 186 Q 919 175 930 175 H 1282 Q 1293 175 1293 186 V 237 Z" fill="#EAF3FB"/>
+<path d="M 930 175 H 1282" stroke="#174B76" stroke-width="3" stroke-linecap="round"/>
+<text class="label" x="934" y="199">API 원본</text>
+<text class="physical" x="934" y="224">bid_notice_raw</text>
+<text class="field key" x="934" y="259">PK  id</text>
+<text class="field key" x="934" y="280">FK  notice_id · ingest_run_id</text>
+<text class="field" x="934" y="301">payload_format · payload_sha256</text>
+<text class="field" x="934" y="322">payload · fetched_at</text>
+<rect x="454" y="505" width="376" height="120" rx="12" fill="white" stroke="#C1CDDB" stroke-width="1.35"/>
+<path d="M 455 568 V 517 Q 455 506 466 506 H 818 Q 829 506 829 517 V 568 Z" fill="#E8F5EE"/>
+<path d="M 466 506 H 818" stroke="#145747" stroke-width="3" stroke-linecap="round"/>
+<text class="label" x="470" y="530">식품 공고 분류</text>
+<text class="physical" x="470" y="555">bid_food_notice</text>
+<text class="field key" x="470" y="590">PK·FK  notice_id</text>
+<text class="field" x="470" y="611">classification</text>
+<rect x="50" y="674" width="340" height="204" rx="12" fill="white" stroke="#C1CDDB" stroke-width="1.35"/>
+<path d="M 51 737 V 686 Q 51 675 62 675 H 378 Q 389 675 389 686 V 737 Z" fill="#E8F5EE"/>
+<path d="M 62 675 H 378" stroke="#145747" stroke-width="3" stroke-linecap="round"/>
+<text class="label" x="66" y="699">낙찰 결과</text>
+<text class="physical" x="66" y="724">bid_award</text>
+<text class="field key" x="66" y="759">PK  id</text>
+<text class="field key" x="66" y="780">FK  notice_id · ingest_run_id</text>
+<text class="field" x="66" y="801">result_key · award_amount</text>
+<text class="field" x="66" y="822">participant_count · result_status</text>
+<rect x="454" y="719" width="376" height="159" rx="12" fill="white" stroke="#C1CDDB" stroke-width="1.35"/>
+<path d="M 455 782 V 731 Q 455 720 466 720 H 818 Q 829 720 829 731 V 782 Z" fill="#E8F5EE"/>
+<path d="M 466 720 H 818" stroke="#145747" stroke-width="3" stroke-linecap="round"/>
+<text class="label" x="470" y="744">eaT 투찰 요약</text>
+<text class="physical" x="470" y="769">bid_eat_submission_summary</text>
+<text class="field key" x="470" y="804">PK·FK  notice_id   FK  ingest_run_id</text>
+<text class="field" x="470" y="825">submission_count · first_rank_count</text>
+<text class="field" x="470" y="846">first_rank_amount · first_rank_status</text>
+<rect x="918" y="481" width="376" height="161" rx="12" fill="white" stroke="#C1CDDB" stroke-width="1.35"/>
+<path d="M 919 544 V 493 Q 919 482 930 482 H 1282 Q 1293 482 1293 493 V 544 Z" fill="#F1EEFA"/>
+<path d="M 930 482 H 1282" stroke="#514281" stroke-width="3" stroke-linecap="round"/>
+<text class="label" x="934" y="506">공고문 추출 이력</text>
+<text class="physical" x="934" y="531">bid_document_extract</text>
+<text class="field key" x="934" y="566">PK  id   FK  notice_id · notice_raw_id</text>
+<text class="field" x="934" y="587">parser_version · extracted_at</text>
+<text class="field" x="934" y="608">files_json  ·  파일명과 URL 목록</text>
+<rect x="918" y="710" width="376" height="167" rx="12" fill="white" stroke="#C1CDDB" stroke-width="1.35"/>
+<path d="M 919 773 V 722 Q 919 711 930 711 H 1282 Q 1293 711 1293 722 V 773 Z" fill="#F1EEFA"/>
+<path d="M 930 711 H 1282" stroke="#514281" stroke-width="3" stroke-linecap="round"/>
+<text class="label" x="934" y="735">공고문 원문 구역</text>
+<text class="physical" x="934" y="760">bid_document_block</text>
+<text class="field key" x="934" y="795">PK·FK  extract_id   PK  block_no</text>
+<text class="field" x="934" y="816">filename · location</text>
+<text class="field" x="934" y="837">source_url · source_text</text>
+<rect x="918" y="938" width="376" height="180" rx="12" fill="white" stroke="#C1CDDB" stroke-width="1.35"/>
+<path d="M 919 1001 V 950 Q 919 939 930 939 H 1282 Q 1293 939 1293 950 V 1001 Z" fill="#F1EEFA"/>
+<path d="M 930 939 H 1282" stroke="#514281" stroke-width="3" stroke-linecap="round"/>
+<text class="label" x="934" y="963">참가자격·제출서류 조항</text>
+<text class="physical" x="934" y="988">bid_document_requirement</text>
+<text class="field key" x="934" y="1023">PK·FK  extract_id   PK  sequence_no</text>
+<text class="field key" x="934" y="1044">FK  block_no  (extract_id와 복합 참조)</text>
+<text class="field" x="934" y="1065">kind · clause_label · quotation</text>
+<text class="field" x="934" y="1086">structured_json</text>
+<text class="foot" x="50" y="1257">화살표는 부모 1건을 기준으로 자식 0..1건 또는 0..N건을 나타냅니다.  PK 기본 키 · FK 외래 키</text>
+<text class="foot" x="50" y="1281">업체 프로필은 브라우저 저장 · 자격 판정과 투찰가 참고 범위는 조회 시 계산</text>
+<path d="M 50 238 H 15 V 1050 H 50" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/><text class="cardinality" x="19" y="973">0..N</text><path d="M 454 598 H 433 V 946 H 218 V 983" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/><text class="cardinality" x="234" y="973">0..N</text><path d="M 390 1084 H 454" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/><text class="cardinality" x="419" y="1074">0..N</text><path d="M 381 878 H 411 V 1173 H 454" fill="none" stroke="#667E97" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 4" marker-end="url(#arrow)"/><text class="cardinality" x="418" y="1163">0..1</text><rect x="50" y="983" width="340" height="197" rx="12" fill="white" stroke="#C1CDDB" stroke-width="1.35"/><path d="M 51 1046 V 995 Q 51 984 62 984 H 378 Q 389 984 389 995 V 1046 Z" fill="#E8F5EE"/><path d="M 62 984 H 378" stroke="#145747" stroke-width="3" stroke-linecap="round"/><text class="label" x="66" y="1008">개찰 회차</text><text class="physical" x="66" y="1033">bid_opening_round</text><text class="field key" x="66" y="1068">PK  id</text><text class="field key" x="66" y="1089">FK  notice_id · ingest_run_id</text><text class="field" x="66" y="1110">lot_no · rebid_no</text><text class="field" x="66" y="1131">reported_count · award_link_status</text><rect x="454" y="990" width="376" height="225" rx="12" fill="white" stroke="#C1CDDB" stroke-width="1.35"/><path d="M 455 1053 V 1002 Q 455 991 466 991 H 818 Q 829 991 829 1002 V 1053 Z" fill="#E8F5EE"/><path d="M 466 991 H 818" stroke="#145747" stroke-width="3" stroke-linecap="round"/><text class="label" x="470" y="1015">업체별 투찰</text><text class="physical" x="470" y="1040">bid_submission</text><text class="field key" x="470" y="1075">PK·FK  opening_round_id   PK  row_key</text><text class="field key" x="470" y="1096">FK·UK  winner_award_id</text><text class="field" x="470" y="1117">bidder_key · bidder_name</text><text class="field" x="470" y="1138">bid_amount · bid_rate_pct</text><text class="field" x="470" y="1159">opening_rank · source_status</text>
+</svg>

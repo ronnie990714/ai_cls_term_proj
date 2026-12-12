@@ -28,10 +28,50 @@
 <div class="dialog-head"><h2>업체 정보</h2><button type="button" class="secondary" id="company-close">닫기</button></div>
 <p class="muted">이 브라우저에 저장한 업체 정보로 공고의 명시 조건을 확인합니다.</p>
 <label for="company-name">업체명</label><input id="company-name" maxlength="100" autocomplete="organization" placeholder="업체명 입력">
-<label for="region">사업장 소재지</label><select id="region"><option value="">선택 안 함</option></select>
-<label for="locality">시·군·구</label><input id="locality" maxlength="40" placeholder="예: 전주시"><fieldset><legend>보유 증빙</legend><div id="certificates"></div><label class="confirm"><input type="checkbox" id="confirmed"> 선택한 목록이 현재 보유 증빙의 전부입니다.</label></fieldset>
+<fieldset><legend>투찰 사업장</legend>
+<label for="bid-site-name">사업장명</label><input id="bid-site-name" maxlength="100" placeholder="예: 부산 물류센터">
+<div class="profile-fields">
+<label>시·도<select id="region"><option value="">선택 안 함</option></select></label>
+<label>시·군·구<input id="locality" maxlength="40" placeholder="예: 해운대구"></label>
+<label>사업장 구분<select id="office"><option value="">확인 안 함</option><option value="main">본점</option><option value="branch">지점</option></select></label>
+</div></fieldset>
+<fieldset><legend>등록 업종·인허가</legend>
+<div id="license-entries"></div><button type="button" class="secondary" id="add-license">업종·인허가 추가</button>
+<label class="confirm"><input type="checkbox" id="licenses-confirmed"> 투찰 사업장의 등록 업종·인허가 입력을 완료했습니다.</label>
+</fieldset>
+<fieldset><legend>HACCP 인증</legend>
+<div id="haccp-entries"></div><button type="button" class="secondary" id="add-haccp">HACCP 인증 추가</button>
+<label class="confirm"><input type="checkbox" id="haccp-confirmed"> 투찰 사업장에서 사용할 HACCP 인증 입력을 완료했습니다.</label>
+</fieldset>
+<fieldset><legend>창고·배송 시설</legend>
+<div class="profile-fields">
+<label>냉장·냉동 창고<select id="cold-storage"></select></label>
+<label>상온 창고<select id="ambient-storage"></select></label>
+<label>배송차량<select id="delivery-vehicle"></select></label>
+<label>배송차량 유형<select id="vehicle-temperature"><option value="">확인 안 함</option><option value="cold">냉장·냉동 차량 있음</option><option value="ambient">상온 차량만 있음</option></select></label>
+</div></fieldset>
+<details><summary>기타 증빙 및 준비 서류</summary>
+<fieldset><legend>기타 보유 증빙</legend><div id="certificates"></div><label class="confirm"><input type="checkbox" id="confirmed"> 기존 보유 증빙 목록을 모두 확인했습니다.</label></fieldset>
+<fieldset><legend>준비한 제출서류</legend><div id="prepared-documents"></div><label class="confirm"><input type="checkbox" id="documents-confirmed"> 준비한 서류 목록을 모두 확인했습니다.</label></fieldset>
+</details>
+<p class="muted" id="profile-error" role="alert" hidden></p>
 <button type="submit">저장 후 재검토</button>
 </form>
 </dialog>
+<template id="license-entry-template">
+<div class="profile-entry"><div class="profile-fields">
+<label>업종·인허가명<input data-field="name" maxlength="100" placeholder="예: 집단급식소 식품판매업"></label>
+<label>업종코드<input data-field="code" maxlength="30" placeholder="예: 5246"></label>
+</div><button type="button" class="secondary" data-remove>삭제</button></div>
+</template>
+<template id="haccp-entry-template">
+<div class="profile-entry"><div class="profile-fields">
+<label>품목 분류<select data-field="category"><option value="">미분류</option></select></label>
+<label>적용 품목<input data-field="product" maxlength="100" required placeholder="예: 냉동 수산물"></label>
+<label>인증 주체<select data-field="holder"><option value="own">자사</option><option value="supplier">공급업체</option></select></label>
+<label>유효 시작일<input data-field="valid_from" type="date"></label>
+<label>유효 종료일<input data-field="valid_until" type="date" required></label>
+</div><button type="button" class="secondary" data-remove>삭제</button></div>
+</template>
 </body>
 </html>

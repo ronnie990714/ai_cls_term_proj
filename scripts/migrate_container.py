@@ -26,6 +26,7 @@ def main():
         for table in tables:
             cursor.execute(f"GRANT INSERT, UPDATE ON bid.{table} TO 'bid_app'@'%'")
         cursor.execute("GRANT SELECT, INSERT, UPDATE ON bid.* TO 'bid_collector'@'%'")
+        cursor.execute("GRANT DELETE ON bid.bid_submission TO 'bid_collector'@'%'")
 
 
 if __name__ == "__main__":

@@ -5,7 +5,8 @@ import json
 import re
 import time
 from datetime import date, timedelta
-from urllib.error import HTTPError, URLError
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 from xml.etree import ElementTree as ET
@@ -54,7 +55,7 @@ def request(path, params):
         except HTTPError as exc:
             if exc.code not in (429, 500, 502, 503, 504) or attempt == 2:
                 raise RuntimeError(f"API HTTP {exc.code}") from None
-        except (URLError, TimeoutError):
+        except (OSError, HTTPException):
             if attempt == 2:
                 raise RuntimeError("API connection timed out or failed") from None
         time.sleep(2 ** attempt)
